@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#dff2e4" />
+  <meta name="description" content="MathQuizzer — a clean, distraction-free math quiz game." />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="MathQuizzer" />
+  <title>MathQuizzer</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./assets/icon.svg" />
+  <link rel="apple-touch-icon" href="./assets/icon-192.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@600;700;800&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <main class="app-shell">
+    <header class="brand-header">
+      <h1 class="sr-only">MathQuizzer</h1>
+      <img
+        src="./assets/logo.svg"
+        alt="MathQuizzer"
+        class="brand-logo"
+        width="660"
+        height="186"
+      />
+      <p class="brand-subtitle">Multiplication Practice</p>
+    </header>
+
+    <!-- PLAYER NAME VIEW -->
+    <section id="name-view" class="card" aria-labelledby="name-heading">
+      <h2 id="name-heading" class="section-title">Welcome! Who&rsquo;s playing?</h2>
+      <p class="section-helper">
+        Enter your name to track your top 3 scores and compete on the leaderboard.
+      </p>
+
+      <form id="name-form" novalidate>
+        <div class="name-field-group">
+          <label for="player-name-input" class="field-label">Player Name</label>
+          <input
+            id="player-name-input"
+            name="playerName"
+            type="text"
+            maxlength="24"
+            autocomplete="given-name"
+            placeholder="e.g. Michael"
+            required
+          />
+        </div>
+
+        <p id="name-error" class="form-error" role="alert" hidden></p>
+
+        <button type="submit" class="btn btn-primary btn-block">Continue</button>
+      </form>
+
+      <div id="recent-players-wrap" class="recent-players" hidden>
+        <p class="mini-section-label">Returning players</p>
+        <div id="recent-players-list" class="player-chips"></div>
+      </div>
+    </section>
+
+    <!-- SETUP VIEW -->
+    <section id="setup-view" class="card" aria-labelledby="setup-heading" hidden>
+      <div class="player-bar">
+        <div class="player-greeting">
+          <span class="player-avatar" id="player-avatar" aria-hidden="true">M</span>
+          <div>
+            <span class="player-bar-label">Playing as</span>
+            <strong id="active-player-name" class="player-bar-name">Player</strong>
+          </div>
+        </div>
+        <div class="player-bar-actions">
+          <button type="button" id="open-leaderboard-btn" class="btn-chip">Leaderboard</button>
+          <button type="button" id="switch-player-btn" class="btn-link">Switch</button>
+        </div>
+      </div>
+
+      <h2 id="setup-heading" class="section-title">Quiz Setup</h2>
+
+      <form id="setup-form" novalidate>
+        <fieldset class="range-group">
+          <legend class="field-label">First Number Range</legend>
+          <div class="range-row">
+            <label class="input-stack">
+              <span class="mini-label">Min</span>
+              <input
+                id="first-min"
+                name="firstMin"
+                type="number"
+                inputmode="numeric"
+                min="0"
+                max="999"
+                value="1"
+                required
+              />
+            </label>
+            <span class="range-dash" aria-hidden="true">to</span>
+            <label class="input-stack">
+              <span class="mini-label">Max</span>
+              <input
+                id="first-max"
+                name="firstMax"
+                type="number"
+                inputmode="numeric"
+                min="0"
+                max="999"
+                value="12"
+                required
+              />
+            </label>
+          </div>
+        </fieldset>
+
+        <fieldset class="range-group">
+          <legend class="field-label">Second Number Range</legend>
+          <div class="range-row">
+            <label class="input-stack">
+              <span class="mini-label">Min</span>
+              <input
+                id="second-min"
+                name="secondMin"
+                type="number"
+                inputmode="numeric"
+                min="0"
+                max="999"
+                value="1"
+                required
+              />
+            </label>
+            <span class="range-dash" aria-hidden="true">to</span>
+            <label class="input-stack">
+              <span class="mini-label">Max</span>
+              <input
+                id="second-max"
+                name="secondMax"
+                type="number"
+                inputmode="numeric"
+                min="0"
+                max="999"
+                value="12"
+                required
+              />
+            </label>
+          </div>
+        </fieldset>
+
+        <p id="range-preview" class="range-preview" aria-live="polite"></p>
+
+        <div class="count-group">
+          <label for="problem-count" class="field-label">Number of Problems</label>
+          <div class="count-controls">
+            <input
+              id="problem-count"
+              name="problemCount"
+              type="number"
+              inputmode="numeric"
+              min="1"
+              max="200"
+              value="10"
+              required
+            />
+            <div class="preset-pills" role="group" aria-label="Quick problem counts">
+              <button type="button" class="pill-btn" data-count="5">5</button>
+              <button type="button" class="pill-btn" data-count="10">10</button>
+              <button type="button" class="pill-btn" data-count="20">20</button>
+              <button type="button" class="pill-btn" data-count="25">25</button>
+            </div>
+          </div>
+        </div>
+
+        <p id="setup-error" class="form-error" role="alert" hidden></p>
+
+        <button type="submit" class="btn btn-primary btn-block">Start Quiz</button>
+      </form>
+    </section>
+
+    <!-- QUIZ VIEW -->
+    <section id="quiz-view" class="card" aria-labelledby="progress-text" hidden>
+      <div class="quiz-topbar">
+        <span id="progress-text" class="progress-text">Problem 1 of 10</span>
+        <div class="quiz-topbar-right">
+          <span id="quiz-timer" class="timer-pill" aria-label="Elapsed time">0:00</span>
+          <button type="button" id="quit-btn" class="btn-link">Quit</button>
+        </div>
+      </div>
+
+      <div class="progress-track" aria-hidden="true">
+        <div id="progress-fill" class="progress-fill"></div>
+      </div>
+
+      <form id="answer-form" class="quiz-stage" novalidate>
+        <div class="equation-box" aria-live="polite">
+          <span id="operand-a" class="operand">7</span>
+          <span id="operator-symbol" class="operator" aria-label="times">&times;</span>
+          <span id="operand-b" class="operand">8</span>
+          <span class="equals" aria-hidden="true">=</span>
+        </div>
+
+        <div class="answer-field-wrap">
+          <input
+            id="answer-input"
+            type="text"
+            inputmode="numeric"
+            pattern="-?[0-9]*"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            enterkeyhint="next"
+            placeholder="?"
+            aria-label="Enter your answer"
+          />
+          <p id="answer-hint" class="answer-hint" role="alert" hidden>Enter a number to continue.</p>
+        </div>
+
+        <button type="submit" id="submit-answer-btn" class="btn btn-primary btn-block">
+          Next Problem
+        </button>
+      </form>
+    </section>
+
+    <!-- RESULTS & REVIEW VIEW -->
+    <section id="results-view" class="card" aria-labelledby="results-heading" hidden>
+      <div class="score-hero">
+        <h2 id="results-heading" class="sr-only">Quiz Results</h2>
+        <p id="record-badge" class="record-badge" hidden></p>
+        <div class="score-ring">
+          <span id="score-points" class="score-points">0</span>
+          <span class="score-points-label">points</span>
+        </div>
+        <p id="score-message" class="score-message">Perfect score!</p>
+        <p id="results-summary" class="results-summary"></p>
+
+        <div class="stats-grid" aria-label="Quiz statistics">
+          <div class="stat-box">
+            <span class="stat-label">Accuracy</span>
+            <strong id="stat-accuracy" class="stat-value">10 / 10 (100%)</strong>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">Time</span>
+            <strong id="stat-time" class="stat-value">0:24</strong>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">Pace</span>
+            <strong id="stat-pace" class="stat-value">2.4s / prob</strong>
+          </div>
+        </div>
+      </div>
+
+      <div class="review-tabs" role="tablist" aria-label="Review problems">
+        <button
+          type="button"
+          id="tab-missed"
+          class="tab-btn is-active"
+          role="tab"
+          aria-selected="true"
+          aria-controls="review-panel"
+        >
+          Missed <span id="missed-badge" class="tab-badge">0</span>
+        </button>
+        <button
+          type="button"
+          id="tab-all"
+          class="tab-btn"
+          role="tab"
+          aria-selected="false"
+          aria-controls="review-panel"
+        >
+          All Problems <span id="all-badge" class="tab-badge">10</span>
+        </button>
+      </div>
+
+      <div id="review-panel" class="review-panel" role="tabpanel">
+        <ul id="review-list" class="review-list"></ul>
+        <p id="review-empty" class="review-empty" hidden>
+          No missed problems &mdash; every answer was right!
+        </p>
+      </div>
+
+      <div class="results-actions">
+        <button type="button" id="play-again-btn" class="btn btn-primary">Play Again</button>
+        <button type="button" id="retry-missed-btn" class="btn btn-secondary" hidden>
+          Retry Missed
+        </button>
+        <div class="results-actions-row">
+          <button type="button" id="results-leaderboard-btn" class="btn btn-outline">
+            Leaderboard
+          </button>
+          <button type="button" id="change-settings-btn" class="btn btn-outline">
+            Change Settings
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCORES & LEADERBOARD VIEW -->
+    <section id="scores-view" class="card" aria-labelledby="scores-heading" hidden>
+      <div class="scores-topbar">
+        <h2 id="scores-heading" class="section-title">Scores &amp; Leaderboard</h2>
+        <button type="button" id="scores-back-btn" class="btn-link">Back</button>
+      </div>
+
+      <div class="review-tabs" role="tablist" aria-label="Score views">
+        <button
+          type="button"
+          id="tab-my-top"
+          class="tab-btn is-active"
+          role="tab"
+          aria-selected="true"
+          aria-controls="scores-panel"
+        >
+          My Top 3
+        </button>
+        <button
+          type="button"
+          id="tab-leaderboard"
+          class="tab-btn"
+          role="tab"
+          aria-selected="false"
+          aria-controls="scores-panel"
+        >
+          Leaderboard
+        </button>
+      </div>
+
+      <p id="scores-subtitle" class="scores-subtitle"></p>
+
+      <div id="scores-panel" class="scores-panel" role="tabpanel">
+        <ol id="scores-list" class="scores-list"></ol>
+        <p id="scores-empty" class="review-empty" hidden>
+          No scores yet &mdash; complete a quiz to get on the board!
+        </p>
+      </div>
+
+      <p class="scoring-note">
+        Scores are weighted by accuracy, speed per problem, and total problems completed.
+      </p>
+    </section>
+  </main>
+
+  <script src="./app.js"></script>
+</body>
+</html>
