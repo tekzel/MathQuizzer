@@ -26,6 +26,7 @@
     secondMin: 1,
     secondMax: 12,
     problemCount: 10,
+    omitTrivial: false,
   };
 
   const state = {
@@ -68,6 +69,7 @@
   const secondMinInput = document.getElementById("second-min");
   const secondMaxInput = document.getElementById("second-max");
   const problemCountInput = document.getElementById("problem-count");
+  const omitTrivialInput = document.getElementById("omit-trivial");
   const rangePreview = document.getElementById("range-preview");
   const setupError = document.getElementById("setup-error");
   const presetButtons = Array.from(document.querySelectorAll(".pill-btn"));
@@ -134,6 +136,7 @@
         problemCount: Number.isInteger(parsed.problemCount)
           ? parsed.problemCount
           : DEFAULT_SETTINGS.problemCount,
+        omitTrivial: Boolean(parsed.omitTrivial),
       };
     } catch {
       return { ...DEFAULT_SETTINGS };
@@ -368,12 +371,45 @@
     return min === max ? String(min) : `${min}\u2013${max}`;
   }
 
+  function isTrivialProblem(a, b, operation = "multiply") {
+    if (operation !== "multiply") return false;
+    if (a <= 2 || b <= 2) return true;
+    if (a === 10 || b === 10) return true;
+    if ((a === 11 && b <= 9) || (b === 11 && a <= 9)) return true;
+    return false;
+  }
+
+  function getNonTrivialRepresentatives(min, max) {
+    const reps = [];
+    // Any value in 3..9
+    const midLow = Math.max(min, 3);
+    if (midLow <= Math.min(max, 9)) reps.push(midLow);
+    // 11 itself
+    if (min <= 11 && max >= 11) reps.push(11);
+    // Any value >= 12
+    const high = Math.max(min, 12);
+    if (high <= max) reps.push(high);
+    return reps;
+  }
+
+  function hasAnyNonTrivialPair(firstMin, firstMax, secondMin, secondMax, operation = "multiply") {
+    const repsA = getNonTrivialRepresentatives(firstMin, firstMax);
+    const repsB = getNonTrivialRepresentatives(secondMin, secondMax);
+    for (const a of repsA) {
+      for (const b of repsB) {
+        if (!isTrivialProblem(a, b, operation)) return true;
+      }
+    }
+    return false;
+  }
+
   function readAndValidateSetup() {
     const firstMin = parseNonNegativeInt(firstMinInput.value);
     const firstMax = parseNonNegativeInt(firstMaxInput.value);
     const secondMin = parseNonNegativeInt(secondMinInput.value);
     const secondMax = parseNonNegativeInt(secondMaxInput.value);
     const problemCount = parseNonNegativeInt(problemCountInput.value);
+    const omitTrivial = Boolean(omitTrivialInput.checked);
 
     if (firstMin === null || firstMax === null || secondMin === null || secondMax === null) {
       return { error: "Please enter whole numbers (0 or higher) for both ranges." };
@@ -395,6 +431,13 @@
       return { error: "Please choose between 1 and 200 problems." };
     }
 
+    if (omitTrivial && !hasAnyNonTrivialPair(firstMin, firstMax, secondMin, secondMax, "multiply")) {
+      return {
+        error:
+          "No non-trivial problems exist in that range. Widen the range or uncheck 'Omit trivial problems'.",
+      };
+    }
+
     return {
       settings: {
         operation: "multiply",
@@ -403,6 +446,7 @@
         secondMin,
         secondMax,
         problemCount,
+        omitTrivial,
       },
     };
   }
@@ -418,6 +462,7 @@
     const firstMax = parseNonNegativeInt(firstMaxInput.value);
     const secondMin = parseNonNegativeInt(secondMinInput.value);
     const secondMax = parseNonNegativeInt(secondMaxInput.value);
+    const omitTrivial = Boolean(omitTrivialInput.checked);
     const op = OPERATIONS.multiply;
 
     if (
@@ -432,14 +477,20 @@
       return;
     }
 
+    if (omitTrivial && !hasAnyNonTrivialPair(firstMin, firstMax, secondMin, secondMax, op.id)) {
+      rangePreview.textContent = "All problems in this range are trivial \u2014 widen range or uncheck below.";
+      return;
+    }
+
+    const suffix = omitTrivial ? " \u2022 no trivial" : "";
     if (firstMin === firstMax && secondMin !== secondMax) {
-      rangePreview.textContent = `Drilling ${firstMin}s table: ${firstMin} ${op.symbol} (${secondMin} to ${secondMax})`;
+      rangePreview.textContent = `Drilling ${firstMin}s table: ${firstMin} ${op.symbol} (${secondMin} to ${secondMax})${suffix}`;
     } else if (secondMin === secondMax && firstMin !== firstMax) {
-      rangePreview.textContent = `Drilling ${secondMin}s table: (${firstMin} to ${firstMax}) ${op.symbol} ${secondMin}`;
+      rangePreview.textContent = `Drilling ${secondMin}s table: (${firstMin} to ${firstMax}) ${op.symbol} ${secondMin}${suffix}`;
     } else if (firstMin === firstMax && secondMin === secondMax) {
-      rangePreview.textContent = `Fixed problem: ${firstMin} ${op.symbol} ${secondMin}`;
+      rangePreview.textContent = `Fixed problem: ${firstMin} ${op.symbol} ${secondMin}${suffix}`;
     } else {
-      rangePreview.textContent = `Problems: (${firstMin} to ${firstMax}) ${op.symbol} (${secondMin} to ${secondMax})`;
+      rangePreview.textContent = `Problems: (${firstMin} to ${firstMax}) ${op.symbol} (${secondMin} to ${secondMax})${suffix}`;
     }
   }
 
@@ -449,6 +500,7 @@
     secondMinInput.value = settings.secondMin;
     secondMaxInput.value = settings.secondMax;
     problemCountInput.value = settings.problemCount;
+    omitTrivialInput.checked = Boolean(settings.omitTrivial);
     updateSetupUI();
   }
 
@@ -510,24 +562,61 @@
 
   function generateProblems(settings) {
     const op = OPERATIONS[settings.operation] || OPERATIONS.multiply;
-    const totalPossible =
-      (settings.firstMax - settings.firstMin + 1) *
-      (settings.secondMax - settings.secondMin + 1);
+    const firstCount = settings.firstMax - settings.firstMin + 1;
+    const secondCount = settings.secondMax - settings.secondMin + 1;
+    const totalGrid = firstCount * secondCount;
     const problems = [];
 
+    // Enumerate exact eligible pairs for normal-sized ranges (up to 25,000 combinations)
+    if (totalGrid <= 25000) {
+      const eligible = [];
+      for (let a = settings.firstMin; a <= settings.firstMax; a += 1) {
+        for (let b = settings.secondMin; b <= settings.secondMax; b += 1) {
+          if (settings.omitTrivial && isTrivialProblem(a, b, op.id)) continue;
+          eligible.push([a, b]);
+        }
+      }
+
+      for (let i = 0; i < settings.problemCount; i += 1) {
+        let pick = eligible[Math.floor(Math.random() * eligible.length)];
+        if (eligible.length > 1 && i > 0) {
+          const prev = problems[i - 1];
+          let attempts = 0;
+          while (pick[0] === prev.a && pick[1] === prev.b && attempts < 10) {
+            pick = eligible[Math.floor(Math.random() * eligible.length)];
+            attempts += 1;
+          }
+        }
+        const [a, b] = pick;
+        problems.push({
+          a,
+          b,
+          operation: op.id,
+          symbol: op.symbol,
+          ariaLabel: op.ariaLabel,
+          answer: op.compute(a, b),
+          userAnswer: null,
+          isCorrect: false,
+        });
+      }
+      return problems;
+    }
+
+    // Large ranges (>25,000 combinations): sample with rejection for trivial/back-to-back repeats
     for (let i = 0; i < settings.problemCount; i += 1) {
+      const prev = i > 0 ? problems[i - 1] : null;
       let a = randomInt(settings.firstMin, settings.firstMax);
       let b = randomInt(settings.secondMin, settings.secondMax);
+      let attempts = 0;
 
-      // Avoid repeating the exact same problem back-to-back when other choices exist
-      if (totalPossible > 1 && i > 0) {
-        const prev = problems[i - 1];
-        let attempts = 0;
-        while (a === prev.a && b === prev.b && attempts < 10) {
-          a = randomInt(settings.firstMin, settings.firstMax);
-          b = randomInt(settings.secondMin, settings.secondMax);
-          attempts += 1;
-        }
+      while (
+        ((settings.omitTrivial && isTrivialProblem(a, b, op.id)) ||
+          (prev && a === prev.a && b === prev.b)) &&
+        attempts < 200
+      ) {
+        a = randomInt(settings.firstMin, settings.firstMax);
+        b = randomInt(settings.secondMin, settings.secondMax);
+        attempts += 1;
       }
 
       problems.push({
@@ -627,10 +716,13 @@
     const correctCount = total - missed.length;
     const percent = Math.round((correctCount / total) * 100);
     const op = OPERATIONS[state.settings.operation] || OPERATIONS.multiply;
-    const rangeLabel = `${formatRange(state.settings.firstMin, state.settings.firstMax)} ${op.symbol} ${formatRange(
+    const baseRangeLabel = `${formatRange(state.settings.firstMin, state.settings.firstMax)} ${op.symbol} ${formatRange(
       state.settings.secondMin,
       state.settings.secondMax
     )}`;
+    const rangeLabel = state.settings.omitTrivial
+      ? `${baseRangeLabel} (no trivial)`
+      : baseRangeLabel;
 
     const weightedScore = calculateWeightedScore(correctCount, total, state.elapsedMs);
     const avgSeconds = state.elapsedMs / 1000 / total;
@@ -866,6 +958,11 @@
       });
     }
   );
+
+  omitTrivialInput.addEventListener("change", () => {
+    setupError.hidden = true;
+    updateSetupUI();
+  });
 
   presetButtons.forEach((btn) => {
     btn.addEventListener("click", () => {
