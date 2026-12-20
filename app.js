@@ -3,10 +3,12 @@
 
   const SETTINGS_STORAGE_KEY = "mathquizzer_settings_v1";
   const SCORES_STORAGE_KEY = "mathquizzer_scores_v1";
+  const PROBLEM_STATS_STORAGE_KEY = "mathquizzer_problem_stats_v1";
   const LAST_PLAYER_STORAGE_KEY = "mathquizzer_last_player_v1";
 
   const PERSONAL_TOP_LIMIT = 3;
   const LEADERBOARD_LIMIT = 10;
+  const MISS_WEIGHT_BOOST = 4; // 0% missed => 1x weight; 100% missed => 5x weight
 
   // Structured so +, -, and / can be added cleanly later
   const OPERATIONS = {
@@ -15,6 +17,7 @@
       label: "Multiplication",
       symbol: "\u00d7",
       ariaLabel: "times",
+      commutative: true,
       compute: (a, b) => a * b,
     },
   };
@@ -27,15 +30,18 @@
     secondMax: 12,
     problemCount: 10,
     omitTrivial: false,
+    focusMissed: true,
   };
 
   const state = {
     playerName: "",
     settings: loadSettings(),
     scoreStore: loadScoreStore(),
+    problemStatsStore: loadProblemStatsStore(),
     problems: [],
     currentIndex: 0,
     isRetryMode: false,
+    customQuizLabel: "",
     activeReviewTab: "missed",
     activeScoresTab: "my-top",
     previousView: "setup",
@@ -70,6 +76,7 @@
   const secondMaxInput = document.getElementById("second-max");
   const problemCountInput = document.getElementById("problem-count");
   const omitTrivialInput = document.getElementById("omit-trivial");
+  const focusMissedInput = document.getElementById("focus-missed");
   const rangePreview = document.getElementById("range-preview");
   const setupError = document.getElementById("setup-error");
   const presetButtons = Array.from(document.querySelectorAll(".pill-btn"));
@@ -79,6 +86,7 @@
   const quizTimerEl = document.getElementById("quiz-timer");
   const progressFill = document.getElementById("progress-fill");
   const quitBtn = document.getElementById("quit-btn");
+  const problemMissBadgeEl = document.getElementById("problem-miss-badge");
   const operandAEl = document.getElementById("operand-a");
   const operatorSymbolEl = document.getElementById("operator-symbol");
   const operandBEl = document.getElementById("operand-b");
@@ -110,9 +118,12 @@
   const scoresBackBtn = document.getElementById("scores-back-btn");
   const tabMyTopBtn = document.getElementById("tab-my-top");
   const tabLeaderboardBtn = document.getElementById("tab-leaderboard");
+  const tabToughSpotsBtn = document.getElementById("tab-tough-spots");
   const scoresSubtitleEl = document.getElementById("scores-subtitle");
   const scoresListEl = document.getElementById("scores-list");
   const scoresEmptyEl = document.getElementById("scores-empty");
+  const drillToughBtn = document.getElementById("drill-tough-btn");
+  const scoresFooterNoteEl = document.getElementById("scores-footer-note");
 
   function normalizePlayerKey(name) {
     return String(name || "").trim().toLowerCase();
@@ -137,6 +148,10 @@
           ? parsed.problemCount
           : DEFAULT_SETTINGS.problemCount,
         omitTrivial: Boolean(parsed.omitTrivial),
+        focusMissed:
+          typeof parsed.focusMissed === "boolean"
+            ? parsed.focusMissed
+            : DEFAULT_SETTINGS.focusMissed,
       };
     } catch {
       return { ...DEFAULT_SETTINGS };
@@ -171,6 +186,116 @@
     } catch {
       // Ignore storage errors
     }
+  }
+
+  function loadProblemStatsStore() {
+    try {
+      const raw = localStorage.getItem(PROBLEM_STATS_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function saveProblemStatsStore(store) {
+    try {
+      localStorage.setItem(PROBLEM_STATS_STORAGE_KEY, JSON.stringify(store));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  function getCanonicalOperands(operation, a, b) {
+    const op = OPERATIONS[operation];
+    if (op && op.commutative && a > b) {
+      return [b, a];
+    }
+    return [a, b];
+  }
+
+  function getProblemKey(operation, a, b) {
+    const [x, y] = getCanonicalOperands(operation, a, b);
+    return `${operation}:${x}x${y}`;
+  }
+
+  function getPlayerFactStats(playerName, operation, a, b) {
+    const pKey = normalizePlayerKey(playerName);
+    const playerMap = state.problemStatsStore[pKey];
+    if (!playerMap) {
+      return { attempts: 0, wrong: 0, missRate: 0, missPercent: 0 };
+    }
+    const fKey = getProblemKey(operation, a, b);
+    const rec = playerMap[fKey];
+    if (!rec || !rec.attempts) {
+      return { attempts: 0, wrong: 0, missRate: 0, missPercent: 0 };
+    }
+    const attempts = Number(rec.attempts) || 0;
+    const wrong = Math.min(attempts, Number(rec.wrong) || 0);
+    const missRate = attempts > 0 ? wrong / attempts : 0;
+    return {
+      attempts,
+      wrong,
+      missRate,
+      missPercent: Math.round(missRate * 100),
+    };
+  }
+
+  function recordProblemOutcome(playerName, problem) {
+    const pKey = normalizePlayerKey(playerName);
+    if (!pKey) return;
+    if (!state.problemStatsStore[pKey]) {
+      state.problemStatsStore[pKey] = {};
+    }
+
+    const [x, y] = getCanonicalOperands(problem.operation, problem.a, problem.b);
+    const fKey = `${problem.operation}:${x}x${y}`;
+    const existing = state.problemStatsStore[pKey][fKey] || {
+      operation: problem.operation,
+      a: x,
+      b: y,
+      attempts: 0,
+      wrong: 0,
+    };
+
+    existing.attempts += 1;
+    if (!problem.isCorrect) {
+      existing.wrong += 1;
+    }
+    existing.lastSeen = Date.now();
+    state.problemStatsStore[pKey][fKey] = existing;
+    saveProblemStatsStore(state.problemStatsStore);
+  }
+
+  function getPlayerToughSpots(playerName) {
+    const pKey = normalizePlayerKey(playerName);
+    const playerMap = state.problemStatsStore[pKey];
+    if (!playerMap) return [];
+
+    return Object.values(playerMap)
+      .filter((rec) => rec && rec.attempts > 0 && rec.wrong > 0)
+      .map((rec) => {
+        const op = OPERATIONS[rec.operation] || OPERATIONS.multiply;
+        const missRate = rec.wrong / rec.attempts;
+        return {
+          operation: op.id,
+          symbol: op.symbol,
+          ariaLabel: op.ariaLabel,
+          a: rec.a,
+          b: rec.b,
+          answer: op.compute(rec.a, rec.b),
+          attempts: rec.attempts,
+          wrong: rec.wrong,
+          missRate,
+          missPercent: Math.round(missRate * 100),
+        };
+      })
+      .sort((u, v) => {
+        if (v.missRate !== u.missRate) return v.missRate - u.missRate;
+        if (v.wrong !== u.wrong) return v.wrong - u.wrong;
+        return v.attempts - u.attempts;
+      });
   }
 
   function loadLastPlayer() {
@@ -410,6 +535,7 @@
     const secondMax = parseNonNegativeInt(secondMaxInput.value);
     const problemCount = parseNonNegativeInt(problemCountInput.value);
     const omitTrivial = Boolean(omitTrivialInput.checked);
+    const focusMissed = Boolean(focusMissedInput.checked);
 
     if (firstMin === null || firstMax === null || secondMin === null || secondMax === null) {
       return { error: "Please enter whole numbers (0 or higher) for both ranges." };
@@ -447,6 +573,7 @@
         secondMax,
         problemCount,
         omitTrivial,
+        focusMissed,
       },
     };
   }
@@ -501,6 +628,8 @@
     secondMaxInput.value = settings.secondMax;
     problemCountInput.value = settings.problemCount;
     omitTrivialInput.checked = Boolean(settings.omitTrivial);
+    focusMissedInput.checked =
+      typeof settings.focusMissed === "boolean" ? settings.focusMissed : true;
     updateSetupUI();
   }
 
@@ -560,6 +689,22 @@
     playerNameInput.select();
   }
 
+  function pickWeightedIndex(cumWeights) {
+    const total = cumWeights[cumWeights.length - 1];
+    const target = Math.random() * total;
+    let lo = 0;
+    let hi = cumWeights.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (target < cumWeights[mid]) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    return lo;
+  }
+
   function generateProblems(settings) {
     const op = OPERATIONS[settings.operation] || OPERATIONS.multiply;
     const firstCount = settings.firstMax - settings.firstMin + 1;
@@ -570,20 +715,32 @@
     // Enumerate exact eligible pairs for normal-sized ranges (up to 25,000 combinations)
     if (totalGrid <= 25000) {
       const eligible = [];
+      const cumWeights = [];
+      let runningTotal = 0;
+
       for (let a = settings.firstMin; a <= settings.firstMax; a += 1) {
         for (let b = settings.secondMin; b <= settings.secondMax; b += 1) {
           if (settings.omitTrivial && isTrivialProblem(a, b, op.id)) continue;
+          let weight = 1;
+          if (settings.focusMissed && state.playerName) {
+            const stats = getPlayerFactStats(state.playerName, op.id, a, b);
+            if (stats.wrong > 0) {
+              weight = 1 + stats.missRate * MISS_WEIGHT_BOOST;
+            }
+          }
+          runningTotal += weight;
           eligible.push([a, b]);
+          cumWeights.push(runningTotal);
         }
       }
 
       for (let i = 0; i < settings.problemCount; i += 1) {
-        let pick = eligible[Math.floor(Math.random() * eligible.length)];
+        let pick = eligible[pickWeightedIndex(cumWeights)];
         if (eligible.length > 1 && i > 0) {
           const prev = problems[i - 1];
           let attempts = 0;
           while (pick[0] === prev.a && pick[1] === prev.b && attempts < 10) {
-            pick = eligible[Math.floor(Math.random() * eligible.length)];
+            pick = eligible[pickWeightedIndex(cumWeights)];
             attempts += 1;
           }
         }
@@ -602,21 +759,75 @@
       return problems;
     }
 
-    // Large ranges (>25,000 combinations): sample with rejection for trivial/back-to-back repeats
+    // Large ranges (>25,000 combinations): sample randomly with an optional missed-fact boost pool
+    const missedPool = [];
+    const missedCumWeights = [];
+    let missedWeightSum = 0;
+
+    if (settings.focusMissed && state.playerName) {
+      getPlayerToughSpots(state.playerName)
+        .filter((spot) => spot.operation === op.id)
+        .forEach((spot) => {
+          const orientations = [];
+          if (
+            spot.a >= settings.firstMin &&
+            spot.a <= settings.firstMax &&
+            spot.b >= settings.secondMin &&
+            spot.b <= settings.secondMax
+          ) {
+            orientations.push([spot.a, spot.b]);
+          }
+          if (
+            op.commutative &&
+            spot.a !== spot.b &&
+            spot.b >= settings.firstMin &&
+            spot.b <= settings.firstMax &&
+            spot.a >= settings.secondMin &&
+            spot.a <= settings.secondMax
+          ) {
+            orientations.push([spot.b, spot.a]);
+          }
+          orientations.forEach(([a, b]) => {
+            if (settings.omitTrivial && isTrivialProblem(a, b, op.id)) return;
+            missedWeightSum += spot.missRate * MISS_WEIGHT_BOOST;
+            missedPool.push([a, b]);
+            missedCumWeights.push(missedWeightSum);
+          });
+        });
+    }
+
+    const boostChance =
+      missedPool.length > 0 ? Math.min(0.45, missedWeightSum / (missedWeightSum + 20)) : 0;
+
     for (let i = 0; i < settings.problemCount; i += 1) {
       const prev = i > 0 ? problems[i - 1] : null;
-      let a = randomInt(settings.firstMin, settings.firstMax);
-      let b = randomInt(settings.secondMin, settings.secondMax);
-      let attempts = 0;
+      let a;
+      let b;
 
-      while (
-        ((settings.omitTrivial && isTrivialProblem(a, b, op.id)) ||
-          (prev && a === prev.a && b === prev.b)) &&
-        attempts < 200
-      ) {
+      if (boostChance > 0 && Math.random() < boostChance) {
+        let pick = missedPool[pickWeightedIndex(missedCumWeights)];
+        if (missedPool.length > 1 && prev) {
+          let tries = 0;
+          while (pick[0] === prev.a && pick[1] === prev.b && tries < 8) {
+            pick = missedPool[pickWeightedIndex(missedCumWeights)];
+            tries += 1;
+          }
+        }
+        [a, b] = pick;
+      } else {
         a = randomInt(settings.firstMin, settings.firstMax);
         b = randomInt(settings.secondMin, settings.secondMax);
-        attempts += 1;
+        let attempts = 0;
+
+        while (
+          ((settings.omitTrivial && isTrivialProblem(a, b, op.id)) ||
+            (prev && a === prev.a && b === prev.b)) &&
+          attempts < 200
+        ) {
+          a = randomInt(settings.firstMin, settings.firstMax);
+          b = randomInt(settings.secondMin, settings.secondMax);
+          attempts += 1;
+        }
       }
 
       problems.push({
@@ -634,9 +845,10 @@
     return problems;
   }
 
-  function startQuiz(settings, customProblems = null) {
+  function startQuiz(settings, customProblems = null, customLabel = "") {
     state.settings = { ...settings };
     state.isRetryMode = Array.isArray(customProblems);
+    state.customQuizLabel = customLabel;
     state.problems = customProblems ? customProblems : generateProblems(settings);
     state.currentIndex = 0;
 
@@ -653,6 +865,16 @@
 
     progressText.textContent = `Problem ${idx + 1} of ${total}`;
     progressFill.style.width = `${(idx / total) * 100}%`;
+
+    const priorStats = getPlayerFactStats(state.playerName, problem.operation, problem.a, problem.b);
+    if (priorStats.wrong > 0) {
+      problemMissBadgeEl.textContent = `Missed ${priorStats.missPercent}% (${priorStats.wrong}/${priorStats.attempts})`;
+      problemMissBadgeEl.classList.toggle("is-high-miss", priorStats.missPercent >= 50);
+      problemMissBadgeEl.classList.toggle("is-mild-miss", priorStats.missPercent < 50);
+      problemMissBadgeEl.hidden = false;
+    } else {
+      problemMissBadgeEl.hidden = true;
+    }
 
     operandAEl.textContent = problem.a;
     operatorSymbolEl.textContent = problem.symbol;
@@ -690,6 +912,7 @@
     const userVal = Number(raw);
     problem.userAnswer = userVal;
     problem.isCorrect = userVal === problem.answer;
+    recordProblemOutcome(state.playerName, problem);
 
     state.currentIndex += 1;
 
@@ -750,7 +973,8 @@
     }
 
     if (state.isRetryMode) {
-      resultsSummaryEl.textContent = `${state.playerName} \u2022 Retry Missed (unranked)`;
+      const modeLabel = state.customQuizLabel || "Retry Missed";
+      resultsSummaryEl.textContent = `${state.playerName} \u2022 ${modeLabel} (unranked)`;
     } else {
       resultsSummaryEl.textContent = `${state.playerName} \u2022 ${op.label} (${rangeLabel})`;
     }
@@ -827,6 +1051,14 @@
         right.append(wrongSpan, correctSpan);
       }
 
+      const histStats = getPlayerFactStats(state.playerName, problem.operation, problem.a, problem.b);
+      if (histStats.wrong > 0) {
+        const histSpan = document.createElement("span");
+        histSpan.className = `review-history-tag${histStats.missPercent >= 50 ? " is-high-miss" : ""}`;
+        histSpan.textContent = `Missed ${histStats.missPercent}% overall (${histStats.wrong}/${histStats.attempts})`;
+        right.append(histSpan);
+      }
+
       li.append(left, right);
       fragment.append(li);
     });
@@ -843,11 +1075,81 @@
 
   function renderScoresView() {
     const showMyTop = state.activeScoresTab === "my-top";
+    const showLeaderboard = state.activeScoresTab === "leaderboard";
+    const showToughSpots = state.activeScoresTab === "tough-spots";
 
     tabMyTopBtn.classList.toggle("is-active", showMyTop);
     tabMyTopBtn.setAttribute("aria-selected", String(showMyTop));
-    tabLeaderboardBtn.classList.toggle("is-active", !showMyTop);
-    tabLeaderboardBtn.setAttribute("aria-selected", String(!showMyTop));
+    tabLeaderboardBtn.classList.toggle("is-active", showLeaderboard);
+    tabLeaderboardBtn.setAttribute("aria-selected", String(showLeaderboard));
+    tabToughSpotsBtn.classList.toggle("is-active", showToughSpots);
+    tabToughSpotsBtn.setAttribute("aria-selected", String(showToughSpots));
+
+    scoresListEl.textContent = "";
+    drillToughBtn.hidden = true;
+
+    if (showToughSpots) {
+      const spots = getPlayerToughSpots(state.playerName);
+      scoresSubtitleEl.textContent = `${state.playerName}\u2019s Most Missed Problems`;
+      scoresFooterNoteEl.textContent =
+        "Facts missed more often appear more frequently when \u2018Focus on missed problems\u2019 is enabled.";
+
+      if (spots.length === 0) {
+        scoresEmptyEl.textContent = `No tough spots for ${state.playerName} yet \u2014 any missed problems will be tracked here!`;
+        scoresEmptyEl.hidden = false;
+        return;
+      }
+
+      scoresEmptyEl.hidden = true;
+      drillToughBtn.hidden = false;
+      const fragment = document.createDocumentFragment();
+
+      spots.forEach((spot, index) => {
+        const rank = index + 1;
+        const li = document.createElement("li");
+        li.className = "score-row";
+
+        const left = document.createElement("div");
+        left.className = "score-row-left";
+
+        const rankSpan = document.createElement("span");
+        rankSpan.className = "rank-badge";
+        rankSpan.textContent = `#${rank}`;
+
+        const info = document.createElement("div");
+        info.className = "score-row-info";
+
+        const title = document.createElement("span");
+        title.className = "score-row-name";
+        title.textContent = `${spot.a} ${spot.symbol} ${spot.b} = ${spot.answer}`;
+
+        const meta = document.createElement("span");
+        meta.className = "score-row-meta";
+        meta.textContent = `Missed ${spot.wrong} of ${spot.attempts} ${
+          spot.attempts === 1 ? "try" : "tries"
+        }`;
+
+        info.append(title, meta);
+        left.append(rankSpan, info);
+
+        const right = document.createElement("div");
+        right.className = "score-row-right";
+
+        const pctPill = document.createElement("span");
+        pctPill.className = `tough-pct ${spot.missPercent >= 50 ? "is-high-miss" : "is-mild-miss"}`;
+        pctPill.textContent = `${spot.missPercent}% missed`;
+
+        right.append(pctPill);
+        li.append(left, right);
+        fragment.append(li);
+      });
+
+      scoresListEl.append(fragment);
+      return;
+    }
+
+    scoresFooterNoteEl.textContent =
+      "Scores are weighted by accuracy, speed per problem, and total problems completed.";
 
     const entries = showMyTop
       ? getPlayerTopScores(state.playerName, PERSONAL_TOP_LIMIT)
@@ -856,8 +1158,6 @@
     scoresSubtitleEl.textContent = showMyTop
       ? `${state.playerName}\u2019s Top ${PERSONAL_TOP_LIMIT} Scores`
       : `Top ${LEADERBOARD_LIMIT} Scores Across All Players`;
-
-    scoresListEl.textContent = "";
 
     if (entries.length === 0) {
       scoresEmptyEl.textContent = showMyTop
@@ -964,6 +1264,10 @@
     updateSetupUI();
   });
 
+  focusMissedInput.addEventListener("change", () => {
+    setupError.hidden = true;
+  });
+
   presetButtons.forEach((btn) => {
     btn.addEventListener("click", () => {
       problemCountInput.value = btn.dataset.count;
@@ -1029,7 +1333,7 @@
     );
 
     if (missedProblems.length > 0) {
-      startQuiz(state.settings, missedProblems);
+      startQuiz(state.settings, missedProblems, "Retry Missed");
     }
   });
 
@@ -1055,6 +1359,35 @@
   tabLeaderboardBtn.addEventListener("click", () => {
     state.activeScoresTab = "leaderboard";
     renderScoresView();
+  });
+
+  tabToughSpotsBtn.addEventListener("click", () => {
+    state.activeScoresTab = "tough-spots";
+    renderScoresView();
+  });
+
+  drillToughBtn.addEventListener("click", () => {
+    const spots = getPlayerToughSpots(state.playerName).slice(0, 10);
+    if (spots.length === 0) return;
+
+    const drillProblems = shuffle(spots).map((spot) => {
+      const op = OPERATIONS[spot.operation] || OPERATIONS.multiply;
+      const flip = op.commutative && spot.a !== spot.b && Math.random() < 0.5;
+      const a = flip ? spot.b : spot.a;
+      const b = flip ? spot.a : spot.b;
+      return {
+        a,
+        b,
+        operation: op.id,
+        symbol: op.symbol,
+        ariaLabel: op.ariaLabel,
+        answer: op.compute(a, b),
+        userAnswer: null,
+        isCorrect: false,
+      };
+    });
+
+    startQuiz(state.settings, drillProblems, "Tough Spots Drill");
   });
 
   // Register Service Worker for offline PWA support when served over HTTP(S)

@@ -329,12 +329,18 @@ input[type="text"]:focus,
   text-align: center;
 }
 
+.options-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
 .option-toggle {
   display: flex;
   align-items: flex-start;
   gap: 12px;
   padding: 12px 14px;
-  margin-bottom: 18px;
   border-radius: 12px;
   background: var(--surface-soft);
   border: 1.5px solid var(--border-green);
@@ -563,16 +569,53 @@ input[type="text"]:focus,
 
 .equation-box {
   width: 100%;
-  padding: 26px 14px;
+  padding: 16px 14px 26px;
   border-radius: 16px;
   background: var(--surface-soft);
   border: 1.5px solid var(--border-green);
   display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.miss-badge-slot {
+  min-height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.miss-rate-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 11px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+}
+
+.miss-rate-badge.is-mild-miss {
+  background: #fff7df;
+  border: 1px solid #ead08d;
+  color: #8a620b;
+}
+
+.miss-rate-badge.is-high-miss {
+  background: #ffefef;
+  border: 1px solid #ebbcbc;
+  color: #b33838;
+}
+
+.equation-row {
+  display: flex;
   justify-content: center;
   align-items: baseline;
   gap: 14px;
-  margin-bottom: 20px;
-  font-variant-numeric: tabular-nums;
 }
 
 .operand {
@@ -742,6 +785,15 @@ input[type="text"]:focus,
   margin-bottom: 14px;
 }
 
+.review-tabs.tabs-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.review-tabs.tabs-3 .tab-btn {
+  padding: 8px 6px;
+  font-size: 0.84rem;
+}
+
 .tab-btn {
   display: inline-flex;
   justify-content: center;
@@ -855,6 +907,41 @@ input[type="text"]:focus,
 .correct-ans-badge {
   color: var(--accent);
   font-weight: 800;
+}
+
+.review-history-tag {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: #8a620b;
+}
+
+.review-history-tag.is-high-miss {
+  color: var(--error-text);
+}
+
+.drill-tough-btn {
+  margin-bottom: 12px;
+}
+
+.tough-pct {
+  display: inline-block;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-family: var(--font-display);
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.tough-pct.is-mild-miss {
+  background: #fff7df;
+  border: 1px solid #ead08d;
+  color: #8a620b;
+}
+
+.tough-pct.is-high-miss {
+  background: #ffefef;
+  border: 1px solid #ebbcbc;
+  color: #b33838;
 }
 
 .review-empty {

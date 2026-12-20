@@ -153,13 +153,23 @@
 
         <p id="range-preview" class="range-preview" aria-live="polite"></p>
 
-        <label class="option-toggle" for="omit-trivial">
-          <input id="omit-trivial" name="omitTrivial" type="checkbox" />
-          <span class="option-toggle-text">
-            <span class="option-toggle-title">Omit trivial problems</span>
-            <span class="option-toggle-desc">Skips &times;0, &times;1, &times;2, &times;10, and 11 &times; (1&ndash;9)</span>
-          </span>
-        </label>
+        <div class="options-stack">
+          <label class="option-toggle" for="omit-trivial">
+            <input id="omit-trivial" name="omitTrivial" type="checkbox" />
+            <span class="option-toggle-text">
+              <span class="option-toggle-title">Omit trivial problems</span>
+              <span class="option-toggle-desc">Skips &times;0, &times;1, &times;2, &times;10, and 11 &times; (1&ndash;9)</span>
+            </span>
+          </label>
+
+          <label class="option-toggle" for="focus-missed">
+            <input id="focus-missed" name="focusMissed" type="checkbox" checked />
+            <span class="option-toggle-text">
+              <span class="option-toggle-title">Focus on missed problems</span>
+              <span class="option-toggle-desc">Weights selection toward facts you miss most often</span>
+            </span>
+          </label>
+        </div>
 
         <div class="count-group">
           <label for="problem-count" class="field-label">Number of Problems</label>
@@ -205,10 +215,15 @@
 
       <form id="answer-form" class="quiz-stage" novalidate>
         <div class="equation-box" aria-live="polite">
-          <span id="operand-a" class="operand">7</span>
-          <span id="operator-symbol" class="operator" aria-label="times">&times;</span>
-          <span id="operand-b" class="operand">8</span>
-          <span class="equals" aria-hidden="true">=</span>
+          <div class="miss-badge-slot">
+            <span id="problem-miss-badge" class="miss-rate-badge" hidden></span>
+          </div>
+          <div class="equation-row">
+            <span id="operand-a" class="operand">7</span>
+            <span id="operator-symbol" class="operator" aria-label="times">&times;</span>
+            <span id="operand-b" class="operand">8</span>
+            <span class="equals" aria-hidden="true">=</span>
+          </div>
         </div>
 
         <div class="answer-field-wrap">
@@ -314,7 +329,7 @@
         <button type="button" id="scores-back-btn" class="btn-link">Back</button>
       </div>
 
-      <div class="review-tabs" role="tablist" aria-label="Score views">
+      <div class="review-tabs tabs-3" role="tablist" aria-label="Score views">
         <button
           type="button"
           id="tab-my-top"
@@ -335,6 +350,16 @@
         >
           Leaderboard
         </button>
+        <button
+          type="button"
+          id="tab-tough-spots"
+          class="tab-btn"
+          role="tab"
+          aria-selected="false"
+          aria-controls="scores-panel"
+        >
+          Tough Spots
+        </button>
       </div>
 
       <p id="scores-subtitle" class="scores-subtitle"></p>
@@ -346,7 +371,11 @@
         </p>
       </div>
 
-      <p class="scoring-note">
+      <button type="button" id="drill-tough-btn" class="btn btn-primary btn-block drill-tough-btn" hidden>
+        Drill Tough Spots
+      </button>
+
+      <p id="scores-footer-note" class="scoring-note">
         Scores are weighted by accuracy, speed per problem, and total problems completed.
       </p>
     </section>
