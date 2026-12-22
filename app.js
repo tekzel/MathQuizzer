@@ -26,6 +26,7 @@ import {
 
   const PERSONAL_TOP_LIMIT = 3;
   const LEADERBOARD_LIMIT = 10;
+  const STATS_WINDOW_SIZE = 10; // Last 10 attempts per fact; 10 correct in a row graduates a Tough Spot
   const MISS_WEIGHT_BOOST = 4; // 0% missed => 1x weight; 100% missed => 5x weight
 
   // Structured so +, -, and / can be added cleanly later
@@ -263,23 +264,55 @@ import {
     return `${operation}:${x}x${y}`;
   }
 
+  function getRecentWindowFromRecord(rec) {
+    if (!rec || typeof rec !== "object") return [];
+    if (Array.isArray(rec.recent)) {
+      return rec.recent
+        .slice(-STATS_WINDOW_SIZE)
+        .map((v) => (v ? 1 : 0));
+    }
+    // Migrate legacy { attempts, wrong } records into a recent sliding window
+    const attempts = Math.max(0, Number(rec.attempts) || 0);
+    const wrong = Math.min(attempts, Math.max(0, Number(rec.wrong) || 0));
+    if (attempts === 0) return [];
+    const len = Math.min(STATS_WINDOW_SIZE, attempts);
+    const missCount =
+      wrong > 0 ? Math.max(1, Math.min(len, Math.round((wrong / attempts) * len))) : 0;
+    const recent = [];
+    for (let i = 0; i < missCount; i += 1) recent.push(0);
+    for (let i = missCount; i < len; i += 1) recent.push(1);
+    return recent;
+  }
+
+  function countTrailingCorrect(recent) {
+    let streak = 0;
+    for (let i = recent.length - 1; i >= 0; i -= 1) {
+      if (recent[i] === 1) streak += 1;
+      else break;
+    }
+    return streak;
+  }
+
   function getPlayerFactStats(playerName, operation, a, b) {
     const pKey = normalizePlayerKey(playerName);
     const playerMap = state.problemStatsStore[pKey];
     if (!playerMap) {
-      return { attempts: 0, wrong: 0, missRate: 0, missPercent: 0 };
+      return { attempts: 0, wrong: 0, streak: 0, missRate: 0, missPercent: 0 };
     }
     const fKey = getProblemKey(operation, a, b);
     const rec = playerMap[fKey];
-    if (!rec || !rec.attempts) {
-      return { attempts: 0, wrong: 0, missRate: 0, missPercent: 0 };
+    const recent = getRecentWindowFromRecord(rec);
+    if (recent.length === 0) {
+      return { attempts: 0, wrong: 0, streak: 0, missRate: 0, missPercent: 0 };
     }
-    const attempts = Number(rec.attempts) || 0;
-    const wrong = Math.min(attempts, Number(rec.wrong) || 0);
+    const attempts = recent.length;
+    const wrong = recent.reduce((sum, v) => sum + (v === 0 ? 1 : 0), 0);
+    const streak = countTrailingCorrect(recent);
     const missRate = attempts > 0 ? wrong / attempts : 0;
     return {
       attempts,
       wrong,
+      streak,
       missRate,
       missPercent: Math.round(missRate * 100),
     };
@@ -300,11 +333,23 @@ import {
       b: y,
       attempts: 0,
       wrong: 0,
+      recent: [],
     };
 
-    existing.attempts += 1;
+    const recent = getRecentWindowFromRecord(existing);
+    recent.push(problem.isCorrect ? 1 : 0);
+    if (recent.length > STATS_WINDOW_SIZE) {
+      recent.splice(0, recent.length - STATS_WINDOW_SIZE);
+    }
+
+    existing.operation = problem.operation;
+    existing.a = x;
+    existing.b = y;
+    existing.recent = recent;
+    existing.streak = countTrailingCorrect(recent);
+    existing.attempts = (Number(existing.attempts) || 0) + 1;
     if (!problem.isCorrect) {
-      existing.wrong += 1;
+      existing.wrong = (Number(existing.wrong) || 0) + 1;
     }
     existing.lastSeen = Date.now();
     state.problemStatsStore[pKey][fKey] = existing;
@@ -317,10 +362,15 @@ import {
     if (!playerMap) return [];
 
     return Object.values(playerMap)
-      .filter((rec) => rec && rec.attempts > 0 && rec.wrong > 0)
       .map((rec) => {
+        if (!rec || typeof rec !== "object") return null;
+        const recent = getRecentWindowFromRecord(rec);
+        const attempts = recent.length;
+        const wrong = recent.reduce((sum, v) => sum + (v === 0 ? 1 : 0), 0);
+        if (attempts === 0 || wrong === 0) return null;
+
         const op = OPERATIONS[rec.operation] || OPERATIONS.multiply;
-        const missRate = rec.wrong / rec.attempts;
+        const missRate = wrong / attempts;
         return {
           operation: op.id,
           symbol: op.symbol,
@@ -328,16 +378,18 @@ import {
           a: rec.a,
           b: rec.b,
           answer: op.compute(rec.a, rec.b),
-          attempts: rec.attempts,
-          wrong: rec.wrong,
+          attempts,
+          wrong,
+          streak: countTrailingCorrect(recent),
           missRate,
           missPercent: Math.round(missRate * 100),
         };
       })
+      .filter(Boolean)
       .sort((u, v) => {
         if (v.missRate !== u.missRate) return v.missRate - u.missRate;
         if (v.wrong !== u.wrong) return v.wrong - u.wrong;
-        return v.attempts - u.attempts;
+        return u.streak - v.streak;
       });
   }
 
@@ -1242,10 +1294,15 @@ import {
     }
 
     const problem = state.problems[state.currentIndex];
+    const priorStats = getPlayerFactStats(state.playerName, problem.operation, problem.a, problem.b);
     const userVal = Number(raw);
     problem.userAnswer = userVal;
     problem.isCorrect = userVal === problem.answer;
+    problem.wasToughBefore = priorStats.wrong > 0;
     recordProblemOutcome(state.playerName, problem);
+    const updatedStats = getPlayerFactStats(state.playerName, problem.operation, problem.a, problem.b);
+    problem.graduatedToughSpot =
+      problem.wasToughBefore && problem.isCorrect && updatedStats.wrong === 0;
 
     state.currentIndex += 1;
 
@@ -1423,10 +1480,15 @@ import {
       }
 
       const histStats = getPlayerFactStats(state.playerName, problem.operation, problem.a, problem.b);
-      if (histStats.wrong > 0) {
+      if (problem.graduatedToughSpot) {
+        const gradSpan = document.createElement("span");
+        gradSpan.className = "review-graduated-tag";
+        gradSpan.textContent = "\u2605 Mastered (10 in a row!)";
+        right.append(gradSpan);
+      } else if (histStats.wrong > 0) {
         const histSpan = document.createElement("span");
         histSpan.className = `review-history-tag${histStats.missPercent >= 50 ? " is-high-miss" : ""}`;
-        histSpan.textContent = `Missed ${histStats.missPercent}% overall (${histStats.wrong}/${histStats.attempts})`;
+        histSpan.textContent = `Missed ${histStats.missPercent}% (last ${histStats.attempts})`;
         right.append(histSpan);
       }
 
@@ -1471,7 +1533,7 @@ import {
       const spots = getPlayerToughSpots(state.playerName);
       scoresSubtitleEl.textContent = `${state.playerName}\u2019s Most Missed Problems`;
       scoresFooterNoteEl.textContent =
-        "Facts missed more often appear more frequently when \u2018Focus on missed problems\u2019 is enabled.";
+        "Based on your last 10 tries per fact. Get a Tough Spot right 10 times in a row to graduate it!";
 
       if (spots.length === 0) {
         scoresEmptyEl.textContent = `No tough spots for ${state.playerName} yet \u2014 any missed problems will be tracked here!`;
@@ -1504,9 +1566,7 @@ import {
 
         const meta = document.createElement("span");
         meta.className = "score-row-meta";
-        meta.textContent = `Missed ${spot.wrong} of ${spot.attempts} ${
-          spot.attempts === 1 ? "try" : "tries"
-        }`;
+        meta.textContent = `Missed ${spot.wrong} of last ${spot.attempts} \u2022 ${spot.streak}/${STATS_WINDOW_SIZE} streak`;
 
         info.append(title, meta);
         left.append(rankSpan, info);

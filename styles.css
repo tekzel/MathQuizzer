@@ -1046,6 +1046,12 @@ input[type="password"]:focus,
   color: var(--error-text);
 }
 
+.review-graduated-tag {
+  font-size: 0.76rem;
+  font-weight: 800;
+  color: var(--accent);
+}
+
 .drill-tough-btn {
   margin-bottom: 12px;
 }
