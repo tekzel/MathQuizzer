@@ -1,8 +1,9 @@
-const CACHE_NAME = "mathquizzer-v5";
+const CACHE_NAME = "mathquizzer-v6";
 const ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
+  "./cloud.js",
   "./app.js",
   "./manifest.json",
   "./assets/logo.svg",

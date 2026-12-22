@@ -34,35 +34,95 @@
       <p class="brand-subtitle">Multiplication Practice</p>
     </header>
 
-    <!-- PLAYER NAME VIEW -->
-    <section id="name-view" class="card" aria-labelledby="name-heading">
-      <h2 id="name-heading" class="section-title">Welcome! Who&rsquo;s playing?</h2>
-      <p class="section-helper">
-        Enter your name to track your top 3 scores and compete on the leaderboard.
+    <!-- LOADING VIEW (brief check for existing cloud session) -->
+    <section id="loading-view" class="card loading-card" aria-live="polite">
+      <div class="loading-spinner" aria-hidden="true"></div>
+      <p id="loading-text" class="loading-text">Connecting to MathQuizzer&hellip;</p>
+    </section>
+
+    <!-- AUTH / PLAYER VIEW -->
+    <section id="auth-view" class="card" aria-labelledby="auth-heading" hidden>
+      <h2 id="auth-heading" class="section-title">Welcome to MathQuizzer</h2>
+
+      <div class="review-tabs" role="tablist" aria-label="Account mode">
+        <button
+          type="button"
+          id="tab-sign-in"
+          class="tab-btn is-active"
+          role="tab"
+          aria-selected="true"
+        >
+          Sign In
+        </button>
+        <button
+          type="button"
+          id="tab-create-account"
+          class="tab-btn"
+          role="tab"
+          aria-selected="false"
+        >
+          Create Account
+        </button>
+      </div>
+
+      <p id="auth-helper" class="section-helper auth-helper">
+        Sign in to sync your scores and tough spots across devices and join the shared leaderboard.
       </p>
 
-      <form id="name-form" novalidate>
-        <div class="name-field-group">
-          <label for="player-name-input" class="field-label">Player Name</label>
+      <form id="auth-form" novalidate>
+        <div class="auth-field-group">
+          <label for="auth-username" class="field-label">Username</label>
           <input
-            id="player-name-input"
-            name="playerName"
+            id="auth-username"
+            name="username"
             type="text"
             maxlength="24"
-            autocomplete="given-name"
+            autocomplete="username"
+            autocapitalize="none"
             placeholder="e.g. Michael"
             required
           />
         </div>
 
-        <p id="name-error" class="form-error" role="alert" hidden></p>
+        <div class="auth-field-group">
+          <label for="auth-password" class="field-label">Password</label>
+          <input
+            id="auth-password"
+            name="password"
+            type="password"
+            minlength="6"
+            autocomplete="current-password"
+            placeholder="At least 6 characters"
+            required
+          />
+        </div>
 
-        <button type="submit" class="btn btn-primary btn-block">Continue</button>
+        <label id="import-local-wrap" class="option-toggle import-local-toggle" for="import-local-checkbox" hidden>
+          <input id="import-local-checkbox" type="checkbox" checked />
+          <span class="option-toggle-text">
+            <span class="option-toggle-title">Import local progress from this device</span>
+            <span id="import-local-desc" class="option-toggle-desc">Copies your saved scores and tracked problems to your new account</span>
+          </span>
+        </label>
+
+        <p id="auth-error" class="form-error" role="alert" hidden></p>
+
+        <button type="submit" id="auth-submit-btn" class="btn btn-primary btn-block">Sign In</button>
       </form>
 
-      <div id="recent-players-wrap" class="recent-players" hidden>
-        <p class="mini-section-label">Returning players</p>
-        <div id="recent-players-list" class="player-chips"></div>
+      <div class="offline-divider">
+        <span>or</span>
+      </div>
+
+      <div class="offline-box">
+        <button type="button" id="offline-mode-btn" class="btn btn-outline btn-block btn-sm">
+          Play Offline (Local Only)
+        </button>
+
+        <div id="recent-players-wrap" class="recent-players" hidden>
+          <p class="mini-section-label">Local players on this device</p>
+          <div id="recent-players-list" class="player-chips"></div>
+        </div>
       </div>
     </section>
 
@@ -72,15 +132,20 @@
         <div class="player-greeting">
           <span class="player-avatar" id="player-avatar" aria-hidden="true">M</span>
           <div>
-            <span class="player-bar-label">Playing as</span>
+            <div class="player-bar-meta">
+              <span class="player-bar-label">Playing as</span>
+              <span id="sync-status-pill" class="sync-pill is-local">Local</span>
+            </div>
             <strong id="active-player-name" class="player-bar-name">Player</strong>
           </div>
         </div>
         <div class="player-bar-actions">
           <button type="button" id="open-leaderboard-btn" class="btn-chip">Leaderboard</button>
-          <button type="button" id="switch-player-btn" class="btn-link">Switch</button>
+          <button type="button" id="switch-player-btn" class="btn-link">Sign Out</button>
         </div>
       </div>
+
+      <p id="sync-notice" class="sync-notice" role="status" hidden></p>
 
       <h2 id="setup-heading" class="section-title">Quiz Setup</h2>
 
@@ -381,6 +446,6 @@
     </section>
   </main>
 
-  <script src="./app.js"></script>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>

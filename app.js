@@ -1,3 +1,20 @@
+import {
+  addCloudScore,
+  createAccountWithUsername,
+  fetchLeaderboard,
+  fetchPlayerScores,
+  fetchUserProfile,
+  formatAuthError,
+  initCloud,
+  isCloudReady,
+  saveUserProfile,
+  signInWithUsername,
+  signOutCloud,
+  subscribeAuthState,
+  usernameToSlug,
+  validateUsername,
+} from "./cloud.js";
+
 (() => {
   "use strict";
 
@@ -35,9 +52,15 @@
 
   const state = {
     playerName: "",
+    cloudUser: null, // { uid, displayName } when signed in
+    cloudAvailable: false,
+    isCreatingAccount: false,
+    authMode: "signin", // "signin" | "signup"
     settings: loadSettings(),
     scoreStore: loadScoreStore(),
     problemStatsStore: loadProblemStatsStore(),
+    cloudLeaderboard: [],
+    cloudPersonalScores: [],
     problems: [],
     currentIndex: 0,
     isRetryMode: false,
@@ -51,24 +74,37 @@
   };
 
   // Views
-  const nameView = document.getElementById("name-view");
+  const loadingView = document.getElementById("loading-view");
+  const loadingText = document.getElementById("loading-text");
+  const authView = document.getElementById("auth-view");
   const setupView = document.getElementById("setup-view");
   const quizView = document.getElementById("quiz-view");
   const resultsView = document.getElementById("results-view");
   const scoresView = document.getElementById("scores-view");
 
-  // Name view elements
-  const nameForm = document.getElementById("name-form");
-  const playerNameInput = document.getElementById("player-name-input");
-  const nameError = document.getElementById("name-error");
+  // Auth view elements
+  const tabSignInBtn = document.getElementById("tab-sign-in");
+  const tabCreateAccountBtn = document.getElementById("tab-create-account");
+  const authHelperEl = document.getElementById("auth-helper");
+  const authForm = document.getElementById("auth-form");
+  const authUsernameInput = document.getElementById("auth-username");
+  const authPasswordInput = document.getElementById("auth-password");
+  const importLocalWrap = document.getElementById("import-local-wrap");
+  const importLocalCheckbox = document.getElementById("import-local-checkbox");
+  const importLocalDesc = document.getElementById("import-local-desc");
+  const authError = document.getElementById("auth-error");
+  const authSubmitBtn = document.getElementById("auth-submit-btn");
+  const offlineModeBtn = document.getElementById("offline-mode-btn");
   const recentPlayersWrap = document.getElementById("recent-players-wrap");
   const recentPlayersList = document.getElementById("recent-players-list");
 
   // Setup elements
   const playerAvatarEl = document.getElementById("player-avatar");
+  const syncStatusPillEl = document.getElementById("sync-status-pill");
   const activePlayerNameEl = document.getElementById("active-player-name");
   const openLeaderboardBtn = document.getElementById("open-leaderboard-btn");
   const switchPlayerBtn = document.getElementById("switch-player-btn");
+  const syncNoticeEl = document.getElementById("sync-notice");
   const setupForm = document.getElementById("setup-form");
   const firstMinInput = document.getElementById("first-min");
   const firstMaxInput = document.getElementById("first-max");
@@ -133,26 +169,30 @@
     return String(raw || "").trim().replace(/\s+/g, " ").slice(0, 24);
   }
 
+  function sanitizeSettings(raw) {
+    const parsed = raw && typeof raw === "object" ? raw : {};
+    return {
+      ...DEFAULT_SETTINGS,
+      firstMin: Number.isInteger(parsed.firstMin) ? parsed.firstMin : DEFAULT_SETTINGS.firstMin,
+      firstMax: Number.isInteger(parsed.firstMax) ? parsed.firstMax : DEFAULT_SETTINGS.firstMax,
+      secondMin: Number.isInteger(parsed.secondMin) ? parsed.secondMin : DEFAULT_SETTINGS.secondMin,
+      secondMax: Number.isInteger(parsed.secondMax) ? parsed.secondMax : DEFAULT_SETTINGS.secondMax,
+      problemCount: Number.isInteger(parsed.problemCount)
+        ? parsed.problemCount
+        : DEFAULT_SETTINGS.problemCount,
+      omitTrivial: Boolean(parsed.omitTrivial),
+      focusMissed:
+        typeof parsed.focusMissed === "boolean"
+          ? parsed.focusMissed
+          : DEFAULT_SETTINGS.focusMissed,
+    };
+  }
+
   function loadSettings() {
     try {
       const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
       if (!raw) return { ...DEFAULT_SETTINGS };
-      const parsed = JSON.parse(raw);
-      return {
-        ...DEFAULT_SETTINGS,
-        firstMin: Number.isInteger(parsed.firstMin) ? parsed.firstMin : DEFAULT_SETTINGS.firstMin,
-        firstMax: Number.isInteger(parsed.firstMax) ? parsed.firstMax : DEFAULT_SETTINGS.firstMax,
-        secondMin: Number.isInteger(parsed.secondMin) ? parsed.secondMin : DEFAULT_SETTINGS.secondMin,
-        secondMax: Number.isInteger(parsed.secondMax) ? parsed.secondMax : DEFAULT_SETTINGS.secondMax,
-        problemCount: Number.isInteger(parsed.problemCount)
-          ? parsed.problemCount
-          : DEFAULT_SETTINGS.problemCount,
-        omitTrivial: Boolean(parsed.omitTrivial),
-        focusMissed:
-          typeof parsed.focusMissed === "boolean"
-            ? parsed.focusMissed
-            : DEFAULT_SETTINGS.focusMissed,
-      };
+      return sanitizeSettings(JSON.parse(raw));
     } catch {
       return { ...DEFAULT_SETTINGS };
     }
@@ -314,7 +354,7 @@
     }
   }
 
-  function rememberPlayer(name) {
+  function rememberLocalPlayer(name) {
     const key = normalizePlayerKey(name);
     const others = state.scoreStore.players.filter((p) => normalizePlayerKey(p) !== key);
     state.scoreStore.players = [name, ...others].slice(0, 12);
@@ -346,7 +386,7 @@
     return Math.round(basePoints * volumeMultiplier * speedMultiplier);
   }
 
-  function getPlayerTopScores(playerName, limit = PERSONAL_TOP_LIMIT) {
+  function getLocalPlayerTopScores(playerName, limit = PERSONAL_TOP_LIMIT) {
     const key = normalizePlayerKey(playerName);
     return state.scoreStore.entries
       .filter((entry) => normalizePlayerKey(entry.player) === key)
@@ -354,21 +394,29 @@
       .slice(0, limit);
   }
 
+  function getPlayerTopScores(playerName, limit = PERSONAL_TOP_LIMIT) {
+    if (state.cloudUser) {
+      return state.cloudPersonalScores.slice().sort(compareScoreEntries).slice(0, limit);
+    }
+    return getLocalPlayerTopScores(playerName, limit);
+  }
+
   function getLeaderboard(limit = LEADERBOARD_LIMIT) {
+    if (state.cloudUser) {
+      return state.cloudLeaderboard.slice().sort(compareScoreEntries).slice(0, limit);
+    }
     return state.scoreStore.entries.slice().sort(compareScoreEntries).slice(0, limit);
   }
 
   function pruneScoreEntries(entries) {
     const keepIds = new Set();
 
-    // Keep top entries for overall leaderboard
     entries
       .slice()
       .sort(compareScoreEntries)
       .slice(0, Math.max(LEADERBOARD_LIMIT + 5, 15))
       .forEach((e) => keepIds.add(e.id));
 
-    // Keep each player's top 3 scores
     const byPlayer = new Map();
     entries.forEach((e) => {
       const key = normalizePlayerKey(e.player);
@@ -386,10 +434,20 @@
     return entries.filter((e) => keepIds.has(e.id)).sort(compareScoreEntries);
   }
 
-  function recordQuizScore({ score, correct, total, percent, elapsedMs, rangeLabel }) {
-    const prevTopPersonal = getPlayerTopScores(state.playerName, PERSONAL_TOP_LIMIT);
+  function evaluateRecordBadge(score, prevBestPersonal, prevTopOverall, updatedPersonalTop, entryId) {
+    if (score <= 0) return "";
+    if (score > prevTopOverall) return "\u2605 New #1 Leaderboard Record!";
+    if (score > prevBestPersonal) return "\u2605 New Personal Best!";
+    if (updatedPersonalTop.some((e) => e.id === entryId)) {
+      return "\u2605 New Personal Top 3 Score!";
+    }
+    return "";
+  }
+
+  function recordLocalScore({ score, correct, total, percent, elapsedMs, rangeLabel }) {
+    const prevTopPersonal = getLocalPlayerTopScores(state.playerName, PERSONAL_TOP_LIMIT);
     const prevBestPersonal = prevTopPersonal.length > 0 ? prevTopPersonal[0].score : -1;
-    const prevLeaderboard = getLeaderboard(1);
+    const prevLeaderboard = state.scoreStore.entries.slice().sort(compareScoreEntries);
     const prevTopOverall = prevLeaderboard.length > 0 ? prevLeaderboard[0].score : -1;
 
     const entry = {
@@ -404,7 +462,6 @@
       createdAt: Date.now(),
     };
 
-    // Update display capitalization for this player's existing entries
     const key = normalizePlayerKey(state.playerName);
     const updated = state.scoreStore.entries.map((e) =>
       normalizePlayerKey(e.player) === key ? { ...e, player: state.playerName } : e
@@ -414,15 +471,196 @@
     state.scoreStore.entries = pruneScoreEntries(updated);
     saveScoreStore(state.scoreStore);
 
-    if (score <= 0) return "";
-    if (score > prevTopOverall) return "\u2605 New #1 Leaderboard Record!";
-    if (score > prevBestPersonal) return "\u2605 New Personal Best!";
+    const newTopPersonal = getLocalPlayerTopScores(state.playerName, PERSONAL_TOP_LIMIT);
+    return evaluateRecordBadge(score, prevBestPersonal, prevTopOverall, newTopPersonal, entry.id);
+  }
 
-    const newTopPersonal = getPlayerTopScores(state.playerName, PERSONAL_TOP_LIMIT);
-    if (newTopPersonal.some((e) => e.id === entry.id)) {
-      return "\u2605 New Personal Top 3 Score!";
+  async function syncCloudAfterQuiz(scorePayload) {
+    if (!state.cloudUser || !isCloudReady()) return null;
+
+    const uid = state.cloudUser.uid;
+    const pKey = normalizePlayerKey(state.playerName);
+
+    // Always sync latest problemStats and settings to user's Firestore profile
+    try {
+      await saveUserProfile(uid, {
+        displayName: state.playerName,
+        usernameKey: usernameToSlug(state.playerName),
+        settings: state.settings,
+        problemStats: state.problemStatsStore[pKey] || {},
+      });
+    } catch {
+      showSyncNotice("Offline \u2014 your progress was saved locally on this device.");
+      return null;
     }
-    return "";
+
+    if (!scorePayload) return "";
+
+    try {
+      const prevTopPersonal = getPlayerTopScores(state.playerName, PERSONAL_TOP_LIMIT);
+      const prevBestPersonal = prevTopPersonal.length > 0 ? prevTopPersonal[0].score : -1;
+      const prevLeaderboard = getLeaderboard(1);
+      const prevTopOverall = prevLeaderboard.length > 0 ? prevLeaderboard[0].score : -1;
+
+      const saved = await addCloudScore(uid, {
+        player: state.playerName,
+        ...scorePayload,
+        createdAt: Date.now(),
+      });
+
+      if (saved) {
+        state.cloudPersonalScores.push(saved);
+        state.cloudLeaderboard.push(saved);
+        state.cloudLeaderboard.sort(compareScoreEntries);
+        state.cloudLeaderboard = state.cloudLeaderboard.slice(0, LEADERBOARD_LIMIT + 5);
+      }
+
+      const newTopPersonal = getPlayerTopScores(state.playerName, PERSONAL_TOP_LIMIT);
+      return saved
+        ? evaluateRecordBadge(
+            scorePayload.score,
+            prevBestPersonal,
+            prevTopOverall,
+            newTopPersonal,
+            saved.id
+          )
+        : "";
+    } catch {
+      showSyncNotice("Offline \u2014 score saved locally on this device.");
+      return null;
+    }
+  }
+
+  async function refreshCloudScores() {
+    if (!state.cloudUser || !isCloudReady()) return;
+    try {
+      const [board, mine] = await Promise.all([
+        fetchLeaderboard(LEADERBOARD_LIMIT + 5),
+        fetchPlayerScores(state.cloudUser.uid),
+      ]);
+      state.cloudLeaderboard = board.sort(compareScoreEntries);
+      state.cloudPersonalScores = mine.sort(compareScoreEntries);
+    } catch {
+      // Keep previously loaded scores if temporarily offline
+    }
+  }
+
+  function findLocalDataForImport(preferredName) {
+    const candidateNames = [];
+    const prefClean = sanitizePlayerName(preferredName);
+    if (prefClean) candidateNames.push(prefClean);
+
+    const lastPlayer = loadLastPlayer();
+    if (lastPlayer && !candidateNames.some((n) => normalizePlayerKey(n) === normalizePlayerKey(lastPlayer))) {
+      candidateNames.push(lastPlayer);
+    }
+
+    state.scoreStore.players.forEach((p) => {
+      if (!candidateNames.some((n) => normalizePlayerKey(n) === normalizePlayerKey(p))) {
+        candidateNames.push(p);
+      }
+    });
+
+    Object.keys(state.problemStatsStore).forEach((k) => {
+      if (!candidateNames.some((n) => normalizePlayerKey(n) === k)) {
+        candidateNames.push(k);
+      }
+    });
+
+    for (const candidate of candidateNames) {
+      const key = normalizePlayerKey(candidate);
+      const scores = state.scoreStore.entries
+        .filter((e) => normalizePlayerKey(e.player) === key)
+        .sort(compareScoreEntries);
+      const statsMap = state.problemStatsStore[key] || {};
+      const factKeys = Object.keys(statsMap).filter(
+        (fk) => statsMap[fk] && Number(statsMap[fk].attempts) > 0
+      );
+
+      if (scores.length > 0 || factKeys.length > 0) {
+        const displaySource =
+          (scores[0] && scores[0].player) ||
+          state.scoreStore.players.find((p) => normalizePlayerKey(p) === key) ||
+          candidate;
+        return {
+          sourceName: displaySource,
+          scores,
+          problemStats: statsMap,
+          scoreCount: scores.length,
+          factCount: factKeys.length,
+        };
+      }
+    }
+
+    return {
+      sourceName: "",
+      scores: [],
+      problemStats: {},
+      scoreCount: 0,
+      factCount: 0,
+    };
+  }
+
+  function updateImportBanner() {
+    if (state.authMode !== "signup") {
+      importLocalWrap.hidden = true;
+      return;
+    }
+
+    const found = findLocalDataForImport(authUsernameInput.value);
+    if (found.scoreCount === 0 && found.factCount === 0) {
+      importLocalWrap.hidden = true;
+      return;
+    }
+
+    const parts = [];
+    if (found.scoreCount > 0) {
+      parts.push(`${found.scoreCount} ${found.scoreCount === 1 ? "score" : "scores"}`);
+    }
+    if (found.factCount > 0) {
+      parts.push(`${found.factCount} tracked ${found.factCount === 1 ? "problem" : "problems"}`);
+    }
+
+    importLocalDesc.textContent = `Found ${parts.join(" & ")} for ${found.sourceName} on this device`;
+    importLocalWrap.hidden = false;
+  }
+
+  async function hydrateCloudSession(user, fallbackDisplayName = "") {
+    const profile = await fetchUserProfile(user.uid);
+    const displayName = sanitizePlayerName(
+      (profile && profile.displayName) || user.displayName || fallbackDisplayName || "Player"
+    );
+
+    state.cloudUser = { uid: user.uid, displayName };
+    state.playerName = displayName;
+    saveLastPlayer(displayName);
+
+    if (profile && profile.settings) {
+      state.settings = sanitizeSettings(profile.settings);
+      saveSettings(state.settings);
+    }
+
+    const pKey = normalizePlayerKey(displayName);
+    if (profile && profile.problemStats && typeof profile.problemStats === "object") {
+      state.problemStatsStore[pKey] = profile.problemStats;
+      saveProblemStatsStore(state.problemStatsStore);
+    } else if (!state.problemStatsStore[pKey]) {
+      state.problemStatsStore[pKey] = {};
+    }
+
+    await refreshCloudScores();
+    updatePlayerBar();
+    populateSetupForm(state.settings);
+    showView("setup");
+  }
+
+  function showSyncNotice(message) {
+    if (!message) {
+      syncNoticeEl.hidden = true;
+      return;
+    }
+    syncNoticeEl.textContent = message;
+    syncNoticeEl.hidden = false;
   }
 
   function formatTimerClock(ms) {
@@ -506,12 +744,9 @@
 
   function getNonTrivialRepresentatives(min, max) {
     const reps = [];
-    // Any value in 3..9
     const midLow = Math.max(min, 3);
     if (midLow <= Math.min(max, 9)) reps.push(midLow);
-    // 11 itself
     if (min <= 11 && max >= 11) reps.push(11);
-    // Any value >= 12
     const high = Math.max(min, 12);
     if (high <= max) reps.push(high);
     return reps;
@@ -636,6 +871,16 @@
   function updatePlayerBar() {
     activePlayerNameEl.textContent = state.playerName;
     playerAvatarEl.textContent = (state.playerName.charAt(0) || "?").toUpperCase();
+
+    if (state.cloudUser) {
+      syncStatusPillEl.textContent = "Cloud";
+      syncStatusPillEl.className = "sync-pill is-cloud";
+      switchPlayerBtn.textContent = "Sign Out";
+    } else {
+      syncStatusPillEl.textContent = "Local";
+      syncStatusPillEl.className = "sync-pill is-local";
+      switchPlayerBtn.textContent = "Sign In";
+    }
   }
 
   function renderRecentPlayers() {
@@ -655,38 +900,81 @@
       btn.className = "player-chip";
       btn.textContent = name;
       btn.addEventListener("click", () => {
-        setActivePlayer(name);
+        enterOfflinePlayer(name);
       });
       fragment.append(btn);
     });
     recentPlayersList.append(fragment);
   }
 
-  function setActivePlayer(name) {
-    state.playerName = sanitizePlayerName(name);
-    rememberPlayer(state.playerName);
+  function enterOfflinePlayer(name) {
+    state.cloudUser = null;
+    state.playerName = sanitizePlayerName(name) || "Player";
+    rememberLocalPlayer(state.playerName);
     updatePlayerBar();
     populateSetupForm(state.settings);
+    showSyncNotice("Playing offline \u2014 scores are saved on this device only.");
     showView("setup");
   }
 
   function showView(viewName) {
-    nameView.hidden = viewName !== "name";
+    loadingView.hidden = viewName !== "loading";
+    authView.hidden = viewName !== "auth";
     setupView.hidden = viewName !== "setup";
     quizView.hidden = viewName !== "quiz";
     resultsView.hidden = viewName !== "results";
     scoresView.hidden = viewName !== "scores";
   }
 
-  function openNamePrompt() {
+  function setAuthMode(mode) {
+    state.authMode = mode;
+    const isSignIn = mode === "signin";
+
+    tabSignInBtn.classList.toggle("is-active", isSignIn);
+    tabSignInBtn.setAttribute("aria-selected", String(isSignIn));
+    tabCreateAccountBtn.classList.toggle("is-active", !isSignIn);
+    tabCreateAccountBtn.setAttribute("aria-selected", String(!isSignIn));
+
+    authHelperEl.textContent = isSignIn
+      ? "Sign in to sync your scores and tough spots across devices and join the shared leaderboard."
+      : "Pick a username and password to sync across devices and join the shared leaderboard.";
+
+    authPasswordInput.setAttribute(
+      "autocomplete",
+      isSignIn ? "current-password" : "new-password"
+    );
+    authSubmitBtn.textContent = isSignIn ? "Sign In" : "Create Account";
+    authError.hidden = true;
+    updateImportBanner();
+  }
+
+  function setAuthBusy(isBusy, label = "") {
+    authSubmitBtn.disabled = isBusy;
+    offlineModeBtn.disabled = isBusy;
+    if (isBusy && label) {
+      authSubmitBtn.textContent = label;
+    } else if (!isBusy) {
+      authSubmitBtn.textContent = state.authMode === "signin" ? "Sign In" : "Create Account";
+    }
+  }
+
+  function openAuthView(defaultMode = "signin") {
     stopTimer();
-    nameError.hidden = true;
-    const suggested = state.playerName || loadLastPlayer();
-    playerNameInput.value = suggested;
+    authError.hidden = true;
+    authPasswordInput.value = "";
+    if (!authUsernameInput.value) {
+      authUsernameInput.value = loadLastPlayer();
+    }
+    setAuthMode(defaultMode);
     renderRecentPlayers();
-    showView("name");
-    playerNameInput.focus();
-    playerNameInput.select();
+
+    if (!state.cloudAvailable) {
+      authError.textContent = "Cloud server unavailable right now. You can still play offline below.";
+      authError.hidden = false;
+    }
+
+    showView("auth");
+    authUsernameInput.focus();
   }
 
   function pickWeightedIndex(cumWeights) {
@@ -712,7 +1000,6 @@
     const totalGrid = firstCount * secondCount;
     const problems = [];
 
-    // Enumerate exact eligible pairs for normal-sized ranges (up to 25,000 combinations)
     if (totalGrid <= 25000) {
       const eligible = [];
       const cumWeights = [];
@@ -949,24 +1236,28 @@
 
     const weightedScore = calculateWeightedScore(correctCount, total, state.elapsedMs);
     const avgSeconds = state.elapsedMs / 1000 / total;
+    const scorePayload = !state.isRetryMode
+      ? {
+          score: weightedScore,
+          correct: correctCount,
+          total,
+          percent,
+          elapsedMs: state.elapsedMs,
+          rangeLabel,
+        }
+      : null;
 
-    let badgeText = "";
-    if (!state.isRetryMode) {
-      badgeText = recordQuizScore({
-        score: weightedScore,
-        correct: correctCount,
-        total,
-        percent,
-        elapsedMs: state.elapsedMs,
-        rangeLabel,
-      });
+    // Always record locally as backup; if signed into cloud, also push to Firestore
+    let localBadgeText = "";
+    if (scorePayload) {
+      localBadgeText = recordLocalScore(scorePayload);
     }
 
     scorePointsEl.textContent = weightedScore.toLocaleString();
     scoreMessageEl.textContent = getScoreMessage(percent);
 
-    if (badgeText) {
-      recordBadgeEl.textContent = badgeText;
+    if (!state.cloudUser && localBadgeText) {
+      recordBadgeEl.textContent = localBadgeText;
       recordBadgeEl.hidden = false;
     } else {
       recordBadgeEl.hidden = true;
@@ -990,6 +1281,15 @@
     state.activeReviewTab = "missed";
     renderReviewList();
     showView("results");
+
+    if (state.cloudUser) {
+      syncCloudAfterQuiz(scorePayload).then((cloudBadgeText) => {
+        if (cloudBadgeText) {
+          recordBadgeEl.textContent = cloudBadgeText;
+          recordBadgeEl.hidden = false;
+        }
+      });
+    }
   }
 
   function renderReviewList() {
@@ -1071,6 +1371,14 @@
     state.activeScoresTab = defaultTab;
     renderScoresView();
     showView("scores");
+
+    if (state.cloudUser) {
+      refreshCloudScores().then(() => {
+        if (!scoresView.hidden) {
+          renderScoresView();
+        }
+      });
+    }
   }
 
   function renderScoresView() {
@@ -1148,8 +1456,9 @@
       return;
     }
 
-    scoresFooterNoteEl.textContent =
-      "Scores are weighted by accuracy, speed per problem, and total problems completed.";
+    scoresFooterNoteEl.textContent = state.cloudUser
+      ? "Synced across all your devices \u2022 Scores weight accuracy, speed, and problem count."
+      : "Local device scores \u2022 Sign in to sync across devices and join the shared leaderboard.";
 
     const entries = showMyTop
       ? getPlayerTopScores(state.playerName, PERSONAL_TOP_LIMIT)
@@ -1157,7 +1466,9 @@
 
     scoresSubtitleEl.textContent = showMyTop
       ? `${state.playerName}\u2019s Top ${PERSONAL_TOP_LIMIT} Scores`
-      : `Top ${LEADERBOARD_LIMIT} Scores Across All Players`;
+      : state.cloudUser
+      ? `Shared Leaderboard \u2022 Top ${LEADERBOARD_LIMIT}`
+      : `Local Leaderboard \u2022 Top ${LEADERBOARD_LIMIT}`;
 
     if (entries.length === 0) {
       scoresEmptyEl.textContent = showMyTop
@@ -1169,11 +1480,14 @@
 
     scoresEmptyEl.hidden = true;
     const currentKey = normalizePlayerKey(state.playerName);
+    const currentUid = state.cloudUser ? state.cloudUser.uid : null;
     const fragment = document.createDocumentFragment();
 
     entries.forEach((entry, index) => {
       const rank = index + 1;
-      const isCurrent = normalizePlayerKey(entry.player) === currentKey;
+      const isCurrent = currentUid
+        ? entry.uid === currentUid
+        : normalizePlayerKey(entry.player) === currentKey;
 
       const li = document.createElement("li");
       li.className = `score-row${!showMyTop && isCurrent ? " is-current-player" : ""}`;
@@ -1222,27 +1536,145 @@
     scoresListEl.append(fragment);
   }
 
-  // Event listeners — Player Name
-  nameForm.addEventListener("submit", (event) => {
+  // Event listeners — Auth
+  tabSignInBtn.addEventListener("click", () => setAuthMode("signin"));
+  tabCreateAccountBtn.addEventListener("click", () => setAuthMode("signup"));
+
+  authUsernameInput.addEventListener("input", () => {
+    authError.hidden = true;
+    updateImportBanner();
+  });
+
+  authPasswordInput.addEventListener("input", () => {
+    authError.hidden = true;
+  });
+
+  authForm.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const cleaned = sanitizePlayerName(playerNameInput.value);
-    if (!cleaned) {
-      nameError.textContent = "Please enter your name to get started.";
-      nameError.hidden = false;
-      playerNameInput.focus();
+
+    if (!state.cloudAvailable || !isCloudReady()) {
+      authError.textContent = "Cannot reach the server right now. Use Play Offline below.";
+      authError.hidden = false;
       return;
     }
 
-    nameError.hidden = true;
-    setActivePlayer(cleaned);
+    const nameCheck = validateUsername(authUsernameInput.value);
+    if (nameCheck.error) {
+      authError.textContent = nameCheck.error;
+      authError.hidden = false;
+      authUsernameInput.focus();
+      return;
+    }
+
+    const password = authPasswordInput.value;
+    if (!password || password.length < 6) {
+      authError.textContent = "Password must be at least 6 characters.";
+      authError.hidden = false;
+      authPasswordInput.focus();
+      return;
+    }
+
+    authError.hidden = true;
+
+    if (state.authMode === "signin") {
+      setAuthBusy(true, "Signing in\u2026");
+      try {
+        const user = await signInWithUsername(nameCheck.displayName, password);
+        showSyncNotice("");
+        await hydrateCloudSession(user, nameCheck.displayName);
+      } catch (err) {
+        authError.textContent = formatAuthError(err);
+        authError.hidden = false;
+      } finally {
+        setAuthBusy(false);
+      }
+      return;
+    }
+
+    // Create Account flow + optional automatic import of existing local data
+    setAuthBusy(true, "Creating account\u2026");
+    state.isCreatingAccount = true;
+    try {
+      const user = await createAccountWithUsername(nameCheck.displayName, password);
+      const shouldImport = !importLocalWrap.hidden && importLocalCheckbox.checked;
+      const localData = shouldImport
+        ? findLocalDataForImport(nameCheck.displayName)
+        : { scores: [], problemStats: {}, scoreCount: 0, factCount: 0 };
+
+      const pKey = normalizePlayerKey(nameCheck.displayName);
+      const initialStats =
+        localData.factCount > 0 ? { ...localData.problemStats } : {};
+
+      state.problemStatsStore[pKey] = initialStats;
+      saveProblemStatsStore(state.problemStatsStore);
+
+      await saveUserProfile(user.uid, {
+        displayName: nameCheck.displayName,
+        usernameKey: nameCheck.slug,
+        settings: state.settings,
+        problemStats: initialStats,
+      });
+
+      let importedScoresCount = 0;
+      if (localData.scoreCount > 0) {
+        const toUpload = localData.scores.slice(0, 10);
+        for (const entry of toUpload) {
+          try {
+            await addCloudScore(user.uid, {
+              ...entry,
+              player: nameCheck.displayName,
+            });
+            importedScoresCount += 1;
+          } catch {
+            // Skip any malformed legacy entry
+          }
+        }
+      }
+
+      await hydrateCloudSession(user, nameCheck.displayName);
+
+      if (importedScoresCount > 0 || localData.factCount > 0) {
+        const parts = [];
+        if (importedScoresCount > 0) {
+          parts.push(`${importedScoresCount} ${importedScoresCount === 1 ? "score" : "scores"}`);
+        }
+        if (localData.factCount > 0) {
+          parts.push(
+            `${localData.factCount} tracked ${localData.factCount === 1 ? "problem" : "problems"}`
+          );
+        }
+        showSyncNotice(`Account created! Imported ${parts.join(" & ")} from this device.`);
+      } else {
+        showSyncNotice(`Welcome, ${nameCheck.displayName}! Cloud sync is active.`);
+      }
+    } catch (err) {
+      authError.textContent = formatAuthError(err);
+      authError.hidden = false;
+    } finally {
+      state.isCreatingAccount = false;
+      setAuthBusy(false);
+    }
   });
 
-  playerNameInput.addEventListener("input", () => {
-    if (!nameError.hidden) nameError.hidden = true;
+  offlineModeBtn.addEventListener("click", () => {
+    const typed = sanitizePlayerName(authUsernameInput.value);
+    const chosen = typed || loadLastPlayer() || "Player";
+    enterOfflinePlayer(chosen);
   });
 
-  switchPlayerBtn.addEventListener("click", () => {
-    openNamePrompt();
+  switchPlayerBtn.addEventListener("click", async () => {
+    if (state.cloudUser) {
+      try {
+        await signOutCloud();
+      } catch {
+        // Ignore sign-out errors
+      }
+      state.cloudUser = null;
+      state.cloudLeaderboard = [];
+      state.cloudPersonalScores = [];
+    }
+    showSyncNotice("");
+    openAuthView("signin");
   });
 
   openLeaderboardBtn.addEventListener("click", () => {
@@ -1287,6 +1719,9 @@
 
     setupError.hidden = true;
     saveSettings(result.settings);
+    if (state.cloudUser && isCloudReady()) {
+      saveUserProfile(state.cloudUser.uid, { settings: result.settings }).catch(() => {});
+    }
     startQuiz(result.settings);
   });
 
@@ -1399,7 +1834,44 @@
     });
   }
 
-  // Initialize — prompt for player name on startup
-  populateSetupForm(state.settings);
-  openNamePrompt();
+  // Bootstrap app & check for existing Firebase session
+  async function bootstrap() {
+    populateSetupForm(state.settings);
+    showView("loading");
+    loadingText.textContent = "Connecting to MathQuizzer\u2026";
+
+    const cloudOk = await initCloud();
+    state.cloudAvailable = cloudOk;
+
+    if (!cloudOk) {
+      openAuthView("signin");
+      return;
+    }
+
+    let initialAuthHandled = false;
+    subscribeAuthState(async (user) => {
+      if (state.isCreatingAccount) return;
+
+      if (user) {
+        if (!initialAuthHandled) {
+          initialAuthHandled = true;
+          try {
+            showSyncNotice("");
+            await hydrateCloudSession(user);
+          } catch {
+            openAuthView("signin");
+          }
+        }
+      } else if (!initialAuthHandled) {
+        initialAuthHandled = true;
+        // If local data exists on this device, make it effortless to create an account & import it
+        const localData = findLocalDataForImport(loadLastPlayer());
+        const defaultTab =
+          localData.scoreCount > 0 || localData.factCount > 0 ? "signup" : "signin";
+        openAuthView(defaultTab);
+      }
+    });
+  }
+
+  bootstrap();
 })();
