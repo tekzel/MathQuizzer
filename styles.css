@@ -238,6 +238,10 @@ body {
   color: var(--accent);
 }
 
+.setup-top-actions {
+  margin-bottom: 12px;
+}
+
 .player-bar {
   display: flex;
   justify-content: space-between;
@@ -255,6 +259,12 @@ body {
   align-items: center;
   gap: 10px;
   min-width: 0;
+  flex: 1;
+}
+
+.player-greeting-text {
+  min-width: 0;
+  flex: 1;
 }
 
 .player-avatar {
@@ -329,7 +339,6 @@ body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 140px;
 }
 
 .player-bar-actions {
