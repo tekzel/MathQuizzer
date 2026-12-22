@@ -191,3 +191,17 @@ export async function fetchPlayerScores(uid) {
   const snap = await sdk.getDocs(q);
   return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 }
+
+export async function fetchScorePlacement(score) {
+  if (!isCloudReady()) return null;
+  const scoresRef = sdk.collection(db, "scores");
+  const higherQuery = sdk.query(scoresRef, sdk.where("score", ">", score));
+  const [higherSnap, totalSnap] = await Promise.all([
+    sdk.getCountFromServer(higherQuery),
+    sdk.getCountFromServer(scoresRef),
+  ]);
+  return {
+    rank: higherSnap.data().count + 1,
+    total: totalSnap.data().count,
+  };
+}

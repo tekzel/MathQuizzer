@@ -3,6 +3,7 @@ import {
   createAccountWithUsername,
   fetchLeaderboard,
   fetchPlayerScores,
+  fetchScorePlacement,
   fetchUserProfile,
   formatAuthError,
   initCloud,
@@ -137,6 +138,8 @@ import {
   const scoreMessageEl = document.getElementById("score-message");
   const resultsSummaryEl = document.getElementById("results-summary");
   const statAccuracyEl = document.getElementById("stat-accuracy");
+  const statRankBoxEl = document.getElementById("stat-rank-box");
+  const statRankEl = document.getElementById("stat-rank");
   const statTimeEl = document.getElementById("stat-time");
   const statPaceEl = document.getElementById("stat-pace");
   const tabMissedBtn = document.getElementById("tab-missed");
@@ -444,6 +447,16 @@ import {
     return "";
   }
 
+  function formatRankLabel(rank, total) {
+    if (!rank || rank < 1) return "\u2014";
+    return total && total >= rank ? `#${rank} of ${total}` : `#${rank}`;
+  }
+
+  function updateRankStat(label, isTopRank = false) {
+    statRankEl.textContent = label;
+    statRankBoxEl.classList.toggle("is-top-rank", Boolean(isTopRank));
+  }
+
   function recordLocalScore({ score, correct, total, percent, elapsedMs, rangeLabel }) {
     const prevTopPersonal = getLocalPlayerTopScores(state.playerName, PERSONAL_TOP_LIMIT);
     const prevBestPersonal = prevTopPersonal.length > 0 ? prevTopPersonal[0].score : -1;
@@ -468,11 +481,27 @@ import {
     );
     updated.push(entry);
 
+    const sortedAll = updated.slice().sort(compareScoreEntries);
+    const rankIndex = sortedAll.findIndex((e) => e.id === entry.id);
+    const placement = {
+      rank: rankIndex >= 0 ? rankIndex + 1 : sortedAll.length,
+      total: sortedAll.length,
+    };
+
     state.scoreStore.entries = pruneScoreEntries(updated);
     saveScoreStore(state.scoreStore);
 
     const newTopPersonal = getLocalPlayerTopScores(state.playerName, PERSONAL_TOP_LIMIT);
-    return evaluateRecordBadge(score, prevBestPersonal, prevTopOverall, newTopPersonal, entry.id);
+    return {
+      badgeText: evaluateRecordBadge(
+        score,
+        prevBestPersonal,
+        prevTopOverall,
+        newTopPersonal,
+        entry.id
+      ),
+      placement,
+    };
   }
 
   async function syncCloudAfterQuiz(scorePayload) {
@@ -494,7 +523,7 @@ import {
       return null;
     }
 
-    if (!scorePayload) return "";
+    if (!scorePayload) return { badgeText: "", placement: null };
 
     try {
       const prevTopPersonal = getPlayerTopScores(state.playerName, PERSONAL_TOP_LIMIT);
@@ -508,15 +537,30 @@ import {
         createdAt: Date.now(),
       });
 
+      await refreshCloudScores();
+
+      let placement = null;
       if (saved) {
-        state.cloudPersonalScores.push(saved);
-        state.cloudLeaderboard.push(saved);
-        state.cloudLeaderboard.sort(compareScoreEntries);
-        state.cloudLeaderboard = state.cloudLeaderboard.slice(0, LEADERBOARD_LIMIT + 5);
+        let countResult = null;
+        try {
+          countResult = await fetchScorePlacement(saved.score);
+        } catch {
+          // Non-fatal if aggregation count is unavailable
+        }
+
+        const boardIndex = state.cloudLeaderboard.findIndex((e) => e.id === saved.id);
+        if (boardIndex >= 0) {
+          placement = {
+            rank: boardIndex + 1,
+            total: countResult ? countResult.total : state.cloudLeaderboard.length,
+          };
+        } else if (countResult) {
+          placement = countResult;
+        }
       }
 
       const newTopPersonal = getPlayerTopScores(state.playerName, PERSONAL_TOP_LIMIT);
-      return saved
+      const badgeText = saved
         ? evaluateRecordBadge(
             scorePayload.score,
             prevBestPersonal,
@@ -525,6 +569,8 @@ import {
             saved.id
           )
         : "";
+
+      return { badgeText, placement };
     } catch {
       showSyncNotice("Offline \u2014 score saved locally on this device.");
       return null;
@@ -1248,16 +1294,16 @@ import {
       : null;
 
     // Always record locally as backup; if signed into cloud, also push to Firestore
-    let localBadgeText = "";
+    let localResult = null;
     if (scorePayload) {
-      localBadgeText = recordLocalScore(scorePayload);
+      localResult = recordLocalScore(scorePayload);
     }
 
     scorePointsEl.textContent = weightedScore.toLocaleString();
     scoreMessageEl.textContent = getScoreMessage(percent);
 
-    if (!state.cloudUser && localBadgeText) {
-      recordBadgeEl.textContent = localBadgeText;
+    if (!state.cloudUser && localResult && localResult.badgeText) {
+      recordBadgeEl.textContent = localResult.badgeText;
       recordBadgeEl.hidden = false;
     } else {
       recordBadgeEl.hidden = true;
@@ -1266,8 +1312,19 @@ import {
     if (state.isRetryMode) {
       const modeLabel = state.customQuizLabel || "Retry Missed";
       resultsSummaryEl.textContent = `${state.playerName} \u2022 ${modeLabel} (unranked)`;
+      updateRankStat("Unranked", false);
     } else {
       resultsSummaryEl.textContent = `${state.playerName} \u2022 ${op.label} (${rangeLabel})`;
+      if (state.cloudUser) {
+        updateRankStat("Checking\u2026", false);
+      } else if (localResult && localResult.placement) {
+        updateRankStat(
+          formatRankLabel(localResult.placement.rank, localResult.placement.total),
+          localResult.placement.rank <= 3
+        );
+      } else {
+        updateRankStat("\u2014", false);
+      }
     }
 
     statAccuracyEl.textContent = `${correctCount}/${total} (${percent}%)`;
@@ -1283,10 +1340,24 @@ import {
     showView("results");
 
     if (state.cloudUser) {
-      syncCloudAfterQuiz(scorePayload).then((cloudBadgeText) => {
-        if (cloudBadgeText) {
-          recordBadgeEl.textContent = cloudBadgeText;
+      syncCloudAfterQuiz(scorePayload).then((cloudResult) => {
+        if (!scorePayload) return;
+        if (cloudResult && cloudResult.badgeText) {
+          recordBadgeEl.textContent = cloudResult.badgeText;
           recordBadgeEl.hidden = false;
+        }
+        if (cloudResult && cloudResult.placement) {
+          updateRankStat(
+            formatRankLabel(cloudResult.placement.rank, cloudResult.placement.total),
+            cloudResult.placement.rank <= 3
+          );
+        } else if (localResult && localResult.placement) {
+          updateRankStat(
+            `Local ${formatRankLabel(localResult.placement.rank, localResult.placement.total)}`,
+            false
+          );
+        } else {
+          updateRankStat("Offline", false);
         }
       });
     }
