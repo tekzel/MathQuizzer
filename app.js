@@ -27,8 +27,10 @@ import {
 
   const PERSONAL_TOP_LIMIT = 3;
   const LEADERBOARD_LIMIT = 10;
+  const STANDARD_PROBLEM_COUNTS = [5, 10, 20, 25];
   const STATS_WINDOW_SIZE = 10; // Last 10 attempts per fact; 10 correct in a row graduates a Tough Spot
   const MISS_WEIGHT_BOOST = 4; // 0% missed => 1x weight; 100% missed => 5x weight
+  const OMIT_TRIVIAL_MULTIPLIER = 1.25; // +25% bonus when trivial problems are omitted
 
   // Structured so +, -, and / can be added cleanly later
   const OPERATIONS = {
@@ -62,7 +64,7 @@ import {
     settings: loadSettings(),
     scoreStore: loadScoreStore(),
     problemStatsStore: loadProblemStatsStore(),
-    cloudLeaderboard: [],
+    cloudLeaderboardsByKey: {}, // keyed by "all" or stringified problem count ("5", "10", ...)
     cloudPersonalScores: [],
     problems: [],
     currentIndex: 0,
@@ -70,6 +72,7 @@ import {
     customQuizLabel: "",
     activeReviewTab: "missed",
     activeScoresTab: "my-top",
+    activeCountFilter: 10, // number (e.g. 5, 10, 20, 25) or "all"
     previousView: "setup",
     quizStartTime: 0,
     elapsedMs: 0,
@@ -148,6 +151,7 @@ import {
   const resultsSummaryEl = document.getElementById("results-summary");
   const statAccuracyEl = document.getElementById("stat-accuracy");
   const statRankBoxEl = document.getElementById("stat-rank-box");
+  const statRankLabelEl = document.getElementById("stat-rank-label");
   const statRankEl = document.getElementById("stat-rank");
   const statTimeEl = document.getElementById("stat-time");
   const statPaceEl = document.getElementById("stat-pace");
@@ -167,6 +171,8 @@ import {
   const tabMyTopBtn = document.getElementById("tab-my-top");
   const tabLeaderboardBtn = document.getElementById("tab-leaderboard");
   const tabToughSpotsBtn = document.getElementById("tab-tough-spots");
+  const scoresFilterWrapEl = document.getElementById("scores-filter-wrap");
+  const scoresCountFiltersEl = document.getElementById("scores-count-filters");
   const scoresSubtitleEl = document.getElementById("scores-subtitle");
   const scoresListEl = document.getElementById("scores-list");
   const scoresEmptyEl = document.getElementById("scores-empty");
@@ -437,8 +443,9 @@ import {
    * - Accuracy & correct answers: basePoints = correct * 100 * (correct / total)
    * - Problem count weighting:    volumeMultiplier = 1 + min(total - 1, 100) * 0.02
    * - Speed weighting:            speedMultiplier  = 1 + 4 / (avgSecondsPerProblem + 2)
+   * - Omit trivial difficulty:    difficultyMultiplier = omitTrivial ? 1.25 : 1.0 (+25%)
    */
-  function calculateWeightedScore(correctCount, totalCount, elapsedMs) {
+  function calculateWeightedScore(correctCount, totalCount, elapsedMs, omitTrivial = false) {
     if (correctCount <= 0 || totalCount <= 0) return 0;
     const accuracy = correctCount / totalCount;
     const elapsedSeconds = Math.max(elapsedMs / 1000, totalCount * 0.25);
@@ -446,45 +453,87 @@ import {
     const basePoints = correctCount * 100 * accuracy;
     const volumeMultiplier = 1 + Math.min(totalCount - 1, 100) * 0.02;
     const speedMultiplier = 1 + 4 / (avgSeconds + 2);
-    return Math.round(basePoints * volumeMultiplier * speedMultiplier);
+    const difficultyMultiplier = omitTrivial ? OMIT_TRIVIAL_MULTIPLIER : 1;
+    return Math.round(basePoints * volumeMultiplier * speedMultiplier * difficultyMultiplier);
   }
 
-  function getLocalPlayerTopScores(playerName, limit = PERSONAL_TOP_LIMIT) {
+  function countFilterKey(countFilter) {
+    return typeof countFilter === "number" && Number.isInteger(countFilter) && countFilter > 0
+      ? String(countFilter)
+      : "all";
+  }
+
+  function matchesCountFilter(entry, countFilter) {
+    if (countFilter === "all" || !countFilter) return true;
+    return Number(entry.total) === Number(countFilter);
+  }
+
+  function getLocalPlayerTopScores(playerName, limit = PERSONAL_TOP_LIMIT, countFilter = "all") {
     const key = normalizePlayerKey(playerName);
     return state.scoreStore.entries
-      .filter((entry) => normalizePlayerKey(entry.player) === key)
+      .filter(
+        (entry) =>
+          normalizePlayerKey(entry.player) === key && matchesCountFilter(entry, countFilter)
+      )
       .sort(compareScoreEntries)
       .slice(0, limit);
   }
 
-  function getPlayerTopScores(playerName, limit = PERSONAL_TOP_LIMIT) {
+  function getPlayerTopScores(playerName, limit = PERSONAL_TOP_LIMIT, countFilter = "all") {
     if (state.cloudUser) {
-      return state.cloudPersonalScores.slice().sort(compareScoreEntries).slice(0, limit);
+      return state.cloudPersonalScores
+        .filter((entry) => matchesCountFilter(entry, countFilter))
+        .sort(compareScoreEntries)
+        .slice(0, limit);
     }
-    return getLocalPlayerTopScores(playerName, limit);
+    return getLocalPlayerTopScores(playerName, limit, countFilter);
   }
 
-  function getLeaderboard(limit = LEADERBOARD_LIMIT) {
+  function getLeaderboard(limit = LEADERBOARD_LIMIT, countFilter = "all") {
     if (state.cloudUser) {
-      return state.cloudLeaderboard.slice().sort(compareScoreEntries).slice(0, limit);
+      const bucket = state.cloudLeaderboardsByKey[countFilterKey(countFilter)] || [];
+      return bucket.slice().sort(compareScoreEntries).slice(0, limit);
     }
-    return state.scoreStore.entries.slice().sort(compareScoreEntries).slice(0, limit);
+    return state.scoreStore.entries
+      .filter((entry) => matchesCountFilter(entry, countFilter))
+      .sort(compareScoreEntries)
+      .slice(0, limit);
   }
 
   function pruneScoreEntries(entries) {
     const keepIds = new Set();
 
+    // Keep top entries overall
     entries
       .slice()
       .sort(compareScoreEntries)
       .slice(0, Math.max(LEADERBOARD_LIMIT + 5, 15))
       .forEach((e) => keepIds.add(e.id));
 
-    const byPlayer = new Map();
+    // Keep top entries per problem-count mode
+    const byCount = new Map();
     entries.forEach((e) => {
-      const key = normalizePlayerKey(e.player);
-      if (!byPlayer.has(key)) byPlayer.set(key, []);
-      byPlayer.get(key).push(e);
+      const cKey = String(Number(e.total) || 0);
+      if (!byCount.has(cKey)) byCount.set(cKey, []);
+      byCount.get(cKey).push(e);
+    });
+    byCount.forEach((list) => {
+      list
+        .sort(compareScoreEntries)
+        .slice(0, Math.max(LEADERBOARD_LIMIT + 5, 15))
+        .forEach((e) => keepIds.add(e.id));
+    });
+
+    // Keep each player's top 3 overall and top 3 per problem-count mode
+    const byPlayer = new Map();
+    const byPlayerCount = new Map();
+    entries.forEach((e) => {
+      const pKey = normalizePlayerKey(e.player);
+      const pcKey = `${pKey}::${Number(e.total) || 0}`;
+      if (!byPlayer.has(pKey)) byPlayer.set(pKey, []);
+      byPlayer.get(pKey).push(e);
+      if (!byPlayerCount.has(pcKey)) byPlayerCount.set(pcKey, []);
+      byPlayerCount.get(pcKey).push(e);
     });
 
     byPlayer.forEach((list) => {
@@ -494,15 +543,30 @@ import {
         .forEach((e) => keepIds.add(e.id));
     });
 
+    byPlayerCount.forEach((list) => {
+      list
+        .sort(compareScoreEntries)
+        .slice(0, PERSONAL_TOP_LIMIT)
+        .forEach((e) => keepIds.add(e.id));
+    });
+
     return entries.filter((e) => keepIds.has(e.id)).sort(compareScoreEntries);
   }
 
-  function evaluateRecordBadge(score, prevBestPersonal, prevTopOverall, updatedPersonalTop, entryId) {
+  function evaluateRecordBadge(
+    score,
+    prevBestPersonal,
+    prevTopOverall,
+    updatedPersonalTop,
+    entryId,
+    problemCount
+  ) {
     if (score <= 0) return "";
-    if (score > prevTopOverall) return "\u2605 New #1 Leaderboard Record!";
-    if (score > prevBestPersonal) return "\u2605 New Personal Best!";
+    const modeTag = problemCount ? ` (${problemCount} probs)` : "";
+    if (score > prevTopOverall) return `\u2605 New #1 Record${modeTag}!`;
+    if (score > prevBestPersonal) return `\u2605 New Personal Best${modeTag}!`;
     if (updatedPersonalTop.some((e) => e.id === entryId)) {
-      return "\u2605 New Personal Top 3 Score!";
+      return `\u2605 New Top 3 Score${modeTag}!`;
     }
     return "";
   }
@@ -512,16 +576,19 @@ import {
     return total && total >= rank ? `#${rank} of ${total}` : `#${rank}`;
   }
 
-  function updateRankStat(label, isTopRank = false) {
+  function updateRankStat(label, isTopRank = false, boxTitle = "Leaderboard") {
+    statRankLabelEl.textContent = boxTitle;
     statRankEl.textContent = label;
     statRankBoxEl.classList.toggle("is-top-rank", Boolean(isTopRank));
   }
 
   function recordLocalScore({ score, correct, total, percent, elapsedMs, rangeLabel }) {
-    const prevTopPersonal = getLocalPlayerTopScores(state.playerName, PERSONAL_TOP_LIMIT);
+    const prevTopPersonal = getLocalPlayerTopScores(state.playerName, PERSONAL_TOP_LIMIT, total);
     const prevBestPersonal = prevTopPersonal.length > 0 ? prevTopPersonal[0].score : -1;
-    const prevLeaderboard = state.scoreStore.entries.slice().sort(compareScoreEntries);
-    const prevTopOverall = prevLeaderboard.length > 0 ? prevLeaderboard[0].score : -1;
+    const prevModeBoard = state.scoreStore.entries
+      .filter((e) => matchesCountFilter(e, total))
+      .sort(compareScoreEntries);
+    const prevTopMode = prevModeBoard.length > 0 ? prevModeBoard[0].score : -1;
 
     const entry = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -541,24 +608,27 @@ import {
     );
     updated.push(entry);
 
-    const sortedAll = updated.slice().sort(compareScoreEntries);
-    const rankIndex = sortedAll.findIndex((e) => e.id === entry.id);
+    const sortedMode = updated
+      .filter((e) => matchesCountFilter(e, total))
+      .sort(compareScoreEntries);
+    const rankIndex = sortedMode.findIndex((e) => e.id === entry.id);
     const placement = {
-      rank: rankIndex >= 0 ? rankIndex + 1 : sortedAll.length,
-      total: sortedAll.length,
+      rank: rankIndex >= 0 ? rankIndex + 1 : sortedMode.length,
+      total: sortedMode.length,
     };
 
     state.scoreStore.entries = pruneScoreEntries(updated);
     saveScoreStore(state.scoreStore);
 
-    const newTopPersonal = getLocalPlayerTopScores(state.playerName, PERSONAL_TOP_LIMIT);
+    const newTopPersonal = getLocalPlayerTopScores(state.playerName, PERSONAL_TOP_LIMIT, total);
     return {
       badgeText: evaluateRecordBadge(
         score,
         prevBestPersonal,
-        prevTopOverall,
+        prevTopMode,
         newTopPersonal,
-        entry.id
+        entry.id,
+        total
       ),
       placement,
     };
@@ -586,10 +656,14 @@ import {
     if (!scorePayload) return { badgeText: "", placement: null };
 
     try {
-      const prevTopPersonal = getPlayerTopScores(state.playerName, PERSONAL_TOP_LIMIT);
+      const modeCount = scorePayload.total;
+
+      // Capture prior records for this problem-count mode before inserting the new score
+      await refreshCloudScores(modeCount);
+      const prevTopPersonal = getPlayerTopScores(state.playerName, PERSONAL_TOP_LIMIT, modeCount);
       const prevBestPersonal = prevTopPersonal.length > 0 ? prevTopPersonal[0].score : -1;
-      const prevLeaderboard = getLeaderboard(1);
-      const prevTopOverall = prevLeaderboard.length > 0 ? prevLeaderboard[0].score : -1;
+      const prevModeBoard = getLeaderboard(1, modeCount);
+      const prevTopMode = prevModeBoard.length > 0 ? prevModeBoard[0].score : -1;
 
       const saved = await addCloudScore(uid, {
         player: state.playerName,
@@ -597,36 +671,35 @@ import {
         createdAt: Date.now(),
       });
 
-      await refreshCloudScores();
+      await refreshCloudScores(modeCount);
 
       let placement = null;
       if (saved) {
-        let countResult = null;
-        try {
-          countResult = await fetchScorePlacement(saved.score);
-        } catch {
-          // Non-fatal if aggregation count is unavailable
-        }
-
-        const boardIndex = state.cloudLeaderboard.findIndex((e) => e.id === saved.id);
+        const modeBoard = state.cloudLeaderboardsByKey[countFilterKey(modeCount)] || [];
+        const boardIndex = modeBoard.findIndex((e) => e.id === saved.id);
         if (boardIndex >= 0) {
           placement = {
             rank: boardIndex + 1,
-            total: countResult ? countResult.total : state.cloudLeaderboard.length,
+            total: modeBoard.length,
           };
-        } else if (countResult) {
-          placement = countResult;
+        } else {
+          try {
+            placement = await fetchScorePlacement(saved.score);
+          } catch {
+            // Non-fatal
+          }
         }
       }
 
-      const newTopPersonal = getPlayerTopScores(state.playerName, PERSONAL_TOP_LIMIT);
+      const newTopPersonal = getPlayerTopScores(state.playerName, PERSONAL_TOP_LIMIT, modeCount);
       const badgeText = saved
         ? evaluateRecordBadge(
             scorePayload.score,
             prevBestPersonal,
-            prevTopOverall,
+            prevTopMode,
             newTopPersonal,
-            saved.id
+            saved.id,
+            modeCount
           )
         : "";
 
@@ -637,14 +710,15 @@ import {
     }
   }
 
-  async function refreshCloudScores() {
+  async function refreshCloudScores(countFilter = state.activeCountFilter) {
     if (!state.cloudUser || !isCloudReady()) return;
+    const key = countFilterKey(countFilter);
     try {
       const [board, mine] = await Promise.all([
-        fetchLeaderboard(LEADERBOARD_LIMIT + 5),
+        fetchLeaderboard(LEADERBOARD_LIMIT + 5, countFilter),
         fetchPlayerScores(state.cloudUser.uid),
       ]);
-      state.cloudLeaderboard = board.sort(compareScoreEntries);
+      state.cloudLeaderboardsByKey[key] = board.sort(compareScoreEntries);
       state.cloudPersonalScores = mine.sort(compareScoreEntries);
     } catch {
       // Keep previously loaded scores if temporarily offline
@@ -754,7 +828,8 @@ import {
       state.problemStatsStore[pKey] = {};
     }
 
-    await refreshCloudScores();
+    state.activeCountFilter = state.settings.problemCount || 10;
+    await refreshCloudScores(state.activeCountFilter);
     updatePlayerBar();
     populateSetupForm(state.settings);
     showView("setup");
@@ -1393,7 +1468,12 @@ import {
       ? `${baseRangeLabel} (no trivial)`
       : baseRangeLabel;
 
-    const weightedScore = calculateWeightedScore(correctCount, total, state.elapsedMs);
+    const weightedScore = calculateWeightedScore(
+      correctCount,
+      total,
+      state.elapsedMs,
+      Boolean(state.settings.omitTrivial)
+    );
     const avgSeconds = state.elapsedMs / 1000 / total;
     const scorePayload = !state.isRetryMode
       ? {
@@ -1422,21 +1502,24 @@ import {
       recordBadgeEl.hidden = true;
     }
 
+    const modeBoxTitle = `${total}-Prob Rank`;
     if (state.isRetryMode) {
       const modeLabel = state.customQuizLabel || "Retry Missed";
       resultsSummaryEl.textContent = `${state.playerName} \u2022 ${modeLabel} (unranked)`;
-      updateRankStat("Unranked", false);
+      updateRankStat("Unranked", false, "Leaderboard");
     } else {
-      resultsSummaryEl.textContent = `${state.playerName} \u2022 ${op.label} (${rangeLabel})`;
+      const bonusNote = state.settings.omitTrivial ? " \u2022 +25% bonus" : "";
+      resultsSummaryEl.textContent = `${state.playerName} \u2022 ${op.label} (${rangeLabel}${bonusNote})`;
       if (state.cloudUser) {
-        updateRankStat("Checking\u2026", false);
+        updateRankStat("Checking\u2026", false, modeBoxTitle);
       } else if (localResult && localResult.placement) {
         updateRankStat(
           formatRankLabel(localResult.placement.rank, localResult.placement.total),
-          localResult.placement.rank <= 3
+          localResult.placement.rank <= 3,
+          modeBoxTitle
         );
       } else {
-        updateRankStat("\u2014", false);
+        updateRankStat("\u2014", false, modeBoxTitle);
       }
     }
 
@@ -1462,15 +1545,17 @@ import {
         if (cloudResult && cloudResult.placement) {
           updateRankStat(
             formatRankLabel(cloudResult.placement.rank, cloudResult.placement.total),
-            cloudResult.placement.rank <= 3
+            cloudResult.placement.rank <= 3,
+            modeBoxTitle
           );
         } else if (localResult && localResult.placement) {
           updateRankStat(
             `Local ${formatRankLabel(localResult.placement.rank, localResult.placement.total)}`,
-            false
+            false,
+            modeBoxTitle
           );
         } else {
-          updateRankStat("Offline", false);
+          updateRankStat("Offline", false, modeBoxTitle);
         }
       });
     }
@@ -1555,14 +1640,67 @@ import {
     reviewList.append(fragment);
   }
 
-  function openScoresView(fromView, defaultTab = "my-top") {
+  function selectCountFilter(filterValue) {
+    state.activeCountFilter = filterValue;
+    renderScoresView();
+
+    if (state.cloudUser && state.activeScoresTab !== "tough-spots") {
+      refreshCloudScores(filterValue).then(() => {
+        if (!scoresView.hidden && state.activeCountFilter === filterValue) {
+          renderScoresView();
+        }
+      });
+    }
+  }
+
+  function renderCountFilterPills() {
+    const counts = [...STANDARD_PROBLEM_COUNTS];
+    if (
+      typeof state.activeCountFilter === "number" &&
+      !counts.includes(state.activeCountFilter)
+    ) {
+      counts.push(state.activeCountFilter);
+      counts.sort((a, b) => a - b);
+    }
+
+    scoresCountFiltersEl.textContent = "";
+    const fragment = document.createDocumentFragment();
+
+    counts.forEach((count) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `filter-pill${state.activeCountFilter === count ? " is-active" : ""}`;
+      btn.textContent = String(count);
+      btn.addEventListener("click", () => selectCountFilter(count));
+      fragment.append(btn);
+    });
+
+    const allBtn = document.createElement("button");
+    allBtn.type = "button";
+    allBtn.className = `filter-pill${state.activeCountFilter === "all" ? " is-active" : ""}`;
+    allBtn.textContent = "All";
+    allBtn.addEventListener("click", () => selectCountFilter("all"));
+    fragment.append(allBtn);
+
+    scoresCountFiltersEl.append(fragment);
+  }
+
+  function openScoresView(fromView, defaultTab = "my-top", defaultCountFilter = null) {
     state.previousView = fromView;
     state.activeScoresTab = defaultTab;
+    if (defaultCountFilter !== null) {
+      state.activeCountFilter = defaultCountFilter;
+    } else if (fromView === "results" && !state.isRetryMode && state.problems.length > 0) {
+      state.activeCountFilter = state.problems.length;
+    } else {
+      state.activeCountFilter = state.settings.problemCount || 10;
+    }
+
     renderScoresView();
     showView("scores");
 
     if (state.cloudUser) {
-      refreshCloudScores().then(() => {
+      refreshCloudScores(state.activeCountFilter).then(() => {
         if (!scoresView.hidden) {
           renderScoresView();
         }
@@ -1581,6 +1719,11 @@ import {
     tabLeaderboardBtn.setAttribute("aria-selected", String(showLeaderboard));
     tabToughSpotsBtn.classList.toggle("is-active", showToughSpots);
     tabToughSpotsBtn.setAttribute("aria-selected", String(showToughSpots));
+
+    scoresFilterWrapEl.hidden = showToughSpots;
+    if (!showToughSpots) {
+      renderCountFilterPills();
+    }
 
     scoresListEl.textContent = "";
     drillToughBtn.hidden = true;
@@ -1643,24 +1786,27 @@ import {
       return;
     }
 
+    const filter = state.activeCountFilter;
+    const modeLabel = filter === "all" ? "All Modes" : `${filter}-Problem Mode`;
+
     scoresFooterNoteEl.textContent = state.cloudUser
-      ? "Synced across all your devices \u2022 Scores weight accuracy, speed, and problem count."
-      : "Local device scores \u2022 Sign in to sync across devices and join the shared leaderboard.";
+      ? "Synced across devices \u2022 Weights accuracy, speed, problem count, and +25% for Omit Trivial."
+      : "Local scores \u2022 Weights accuracy, speed, problem count, and +25% for Omit Trivial.";
 
     const entries = showMyTop
-      ? getPlayerTopScores(state.playerName, PERSONAL_TOP_LIMIT)
-      : getLeaderboard(LEADERBOARD_LIMIT);
+      ? getPlayerTopScores(state.playerName, PERSONAL_TOP_LIMIT, filter)
+      : getLeaderboard(LEADERBOARD_LIMIT, filter);
 
     scoresSubtitleEl.textContent = showMyTop
-      ? `${state.playerName}\u2019s Top ${PERSONAL_TOP_LIMIT} Scores`
+      ? `${state.playerName}\u2019s Top ${PERSONAL_TOP_LIMIT} \u2022 ${modeLabel}`
       : state.cloudUser
-      ? `Shared Leaderboard \u2022 Top ${LEADERBOARD_LIMIT}`
-      : `Local Leaderboard \u2022 Top ${LEADERBOARD_LIMIT}`;
+      ? `Shared Leaderboard \u2022 ${modeLabel}`
+      : `Local Leaderboard \u2022 ${modeLabel}`;
 
     if (entries.length === 0) {
       scoresEmptyEl.textContent = showMyTop
-        ? `No scores for ${state.playerName} yet \u2014 finish a quiz to set your top 3!`
-        : "No scores on the leaderboard yet \u2014 finish a quiz to claim #1!";
+        ? `No ${filter === "all" ? "" : `${filter}-problem `}scores for ${state.playerName} yet \u2014 finish a quiz to set your top 3!`
+        : `No ${filter === "all" ? "" : `${filter}-problem `}scores on the leaderboard yet \u2014 finish a quiz to claim #1!`;
       scoresEmptyEl.hidden = false;
       return;
     }
@@ -1906,9 +2052,10 @@ import {
     try {
       await renameCloudUsername(state.cloudUser.uid, oldName, newName);
       state.cloudUser.displayName = newName;
+      state.cloudLeaderboardsByKey = {};
       renameLocalPlayerData(oldName, newName);
       state.playerName = newName;
-      await refreshCloudScores();
+      await refreshCloudScores(state.settings.problemCount || 10);
       updatePlayerBar();
       closeRenamePanel();
       showSyncNotice(`Username updated to ${newName}! Use this username next time you sign in.`);
@@ -1929,7 +2076,7 @@ import {
         // Ignore sign-out errors
       }
       state.cloudUser = null;
-      state.cloudLeaderboard = [];
+      state.cloudLeaderboardsByKey = {};
       state.cloudPersonalScores = [];
     }
     showSyncNotice("");
@@ -1937,7 +2084,8 @@ import {
   });
 
   openLeaderboardBtn.addEventListener("click", () => {
-    openScoresView("setup", "my-top");
+    const countVal = parseNonNegativeInt(problemCountInput.value) || state.settings.problemCount || 10;
+    openScoresView("setup", "my-top", countVal);
   });
 
   // Event listeners — Setup

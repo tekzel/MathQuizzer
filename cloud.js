@@ -326,8 +326,17 @@ export async function addCloudScore(uid, entry) {
   return { id: docRef.id, ...payload };
 }
 
-export async function fetchLeaderboard(maxItems = 15) {
+export async function fetchLeaderboard(maxItems = 15, problemCount = "all") {
   if (!isCloudReady()) return [];
+  if (typeof problemCount === "number" && Number.isInteger(problemCount) && problemCount > 0) {
+    const q = sdk.query(
+      sdk.collection(db, "scores"),
+      sdk.where("total", "==", problemCount)
+    );
+    const snap = await sdk.getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  }
+
   const q = sdk.query(
     sdk.collection(db, "scores"),
     sdk.orderBy("score", "desc"),

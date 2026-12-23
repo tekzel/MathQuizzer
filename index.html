@@ -249,7 +249,7 @@
           <label class="option-toggle" for="omit-trivial">
             <input id="omit-trivial" name="omitTrivial" type="checkbox" />
             <span class="option-toggle-text">
-              <span class="option-toggle-title">Omit trivial problems</span>
+              <span class="option-toggle-title">Omit trivial problems <span class="bonus-chip">+25% pts</span></span>
               <span class="option-toggle-desc">Skips &times;0, &times;1, &times;2, &times;10, and 11 &times; (1&ndash;9)</span>
             </span>
           </label>
@@ -358,7 +358,7 @@
             <strong id="stat-accuracy" class="stat-value">10 / 10 (100%)</strong>
           </div>
           <div class="stat-box" id="stat-rank-box">
-            <span class="stat-label">Leaderboard</span>
+            <span id="stat-rank-label" class="stat-label">Leaderboard</span>
             <strong id="stat-rank" class="stat-value">&mdash;</strong>
           </div>
           <div class="stat-box">
@@ -456,6 +456,11 @@
         >
           Tough Spots
         </button>
+      </div>
+
+      <div id="scores-filter-wrap" class="scores-filter-wrap" aria-label="Filter by problem count">
+        <span class="scores-filter-label">Problems:</span>
+        <div id="scores-count-filters" class="scores-filter-pills" role="group" aria-label="Problem count filter"></div>
       </div>
 
       <p id="scores-subtitle" class="scores-subtitle"></p>
