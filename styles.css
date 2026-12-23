@@ -331,6 +331,31 @@ body {
   line-height: 1.35;
 }
 
+.rename-panel {
+  margin: 0 0 12px;
+  padding: 14px;
+  border-radius: 14px;
+  background: var(--surface-soft);
+  border: 1.5px solid var(--border-strong);
+}
+
+.rename-panel .field-label {
+  margin-bottom: 6px;
+}
+
+.rename-helper {
+  margin: 6px 0 10px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.rename-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
 .player-bar-name {
   display: block;
   font-size: 0.98rem;

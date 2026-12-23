@@ -8,6 +8,7 @@ import {
   formatAuthError,
   initCloud,
   isCloudReady,
+  renameCloudUsername,
   saveUserProfile,
   signInWithUsername,
   signOutCloud,
@@ -105,7 +106,14 @@ import {
   const syncStatusPillEl = document.getElementById("sync-status-pill");
   const activePlayerNameEl = document.getElementById("active-player-name");
   const openLeaderboardBtn = document.getElementById("open-leaderboard-btn");
+  const renamePlayerBtn = document.getElementById("rename-player-btn");
   const switchPlayerBtn = document.getElementById("switch-player-btn");
+  const renameForm = document.getElementById("rename-form");
+  const renameInput = document.getElementById("rename-input");
+  const renameHelperEl = document.getElementById("rename-helper");
+  const renameErrorEl = document.getElementById("rename-error");
+  const renameSaveBtn = document.getElementById("rename-save-btn");
+  const renameCancelBtn = document.getElementById("rename-cancel-btn");
   const syncNoticeEl = document.getElementById("sync-notice");
   const setupForm = document.getElementById("setup-form");
   const firstMinInput = document.getElementById("first-min");
@@ -1016,12 +1024,60 @@ import {
   }
 
   function showView(viewName) {
+    if (viewName !== "setup") {
+      closeRenamePanel();
+    }
     loadingView.hidden = viewName !== "loading";
     authView.hidden = viewName !== "auth";
     setupView.hidden = viewName !== "setup";
     quizView.hidden = viewName !== "quiz";
     resultsView.hidden = viewName !== "results";
     scoresView.hidden = viewName !== "scores";
+  }
+
+  function openRenamePanel() {
+    renameErrorEl.hidden = true;
+    renameInput.value = state.playerName;
+    renameHelperEl.textContent = state.cloudUser
+      ? "Updates your login username, profile, and leaderboard name."
+      : "Updates your local player name and scores on this device.";
+    renameForm.hidden = false;
+    renameInput.focus();
+    renameInput.select();
+  }
+
+  function closeRenamePanel() {
+    renameForm.hidden = true;
+    renameErrorEl.hidden = true;
+    renameSaveBtn.disabled = false;
+    renameCancelBtn.disabled = false;
+    renameSaveBtn.textContent = "Save";
+  }
+
+  function renameLocalPlayerData(oldName, newName) {
+    const oldKey = normalizePlayerKey(oldName);
+    const newKey = normalizePlayerKey(newName);
+
+    const others = state.scoreStore.players.filter(
+      (p) => normalizePlayerKey(p) !== oldKey && normalizePlayerKey(p) !== newKey
+    );
+    state.scoreStore.players = [newName, ...others].slice(0, 12);
+
+    state.scoreStore.entries = state.scoreStore.entries.map((entry) =>
+      normalizePlayerKey(entry.player) === oldKey ? { ...entry, player: newName } : entry
+    );
+    saveScoreStore(state.scoreStore);
+
+    if (oldKey !== newKey && state.problemStatsStore[oldKey]) {
+      state.problemStatsStore[newKey] = {
+        ...(state.problemStatsStore[newKey] || {}),
+        ...state.problemStatsStore[oldKey],
+      };
+      delete state.problemStatsStore[oldKey];
+      saveProblemStatsStore(state.problemStatsStore);
+    }
+
+    saveLastPlayer(newName);
   }
 
   function setAuthMode(mode) {
@@ -1791,6 +1847,78 @@ import {
     const typed = sanitizePlayerName(authUsernameInput.value);
     const chosen = typed || loadLastPlayer() || "Player";
     enterOfflinePlayer(chosen);
+  });
+
+  renamePlayerBtn.addEventListener("click", () => {
+    if (renameForm.hidden) {
+      openRenamePanel();
+    } else {
+      closeRenamePanel();
+    }
+  });
+
+  renameCancelBtn.addEventListener("click", () => {
+    closeRenamePanel();
+  });
+
+  renameInput.addEventListener("input", () => {
+    if (!renameErrorEl.hidden) renameErrorEl.hidden = true;
+  });
+
+  renameForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+
+    const check = validateUsername(renameInput.value);
+    if (check.error) {
+      renameErrorEl.textContent = check.error;
+      renameErrorEl.hidden = false;
+      renameInput.focus();
+      return;
+    }
+
+    const oldName = state.playerName;
+    const newName = check.displayName;
+    if (newName === oldName) {
+      closeRenamePanel();
+      return;
+    }
+
+    if (!state.cloudUser) {
+      renameLocalPlayerData(oldName, newName);
+      state.playerName = newName;
+      updatePlayerBar();
+      closeRenamePanel();
+      showSyncNotice(`Local player renamed to ${newName}.`);
+      return;
+    }
+
+    if (!isCloudReady()) {
+      renameErrorEl.textContent = "Cannot rename while offline. Please reconnect and try again.";
+      renameErrorEl.hidden = false;
+      return;
+    }
+
+    renameErrorEl.hidden = true;
+    renameSaveBtn.disabled = true;
+    renameCancelBtn.disabled = true;
+    renameSaveBtn.textContent = "Saving\u2026";
+
+    try {
+      await renameCloudUsername(state.cloudUser.uid, oldName, newName);
+      state.cloudUser.displayName = newName;
+      renameLocalPlayerData(oldName, newName);
+      state.playerName = newName;
+      await refreshCloudScores();
+      updatePlayerBar();
+      closeRenamePanel();
+      showSyncNotice(`Username updated to ${newName}! Use this username next time you sign in.`);
+    } catch (err) {
+      renameErrorEl.textContent = formatAuthError(err);
+      renameErrorEl.hidden = false;
+      renameSaveBtn.disabled = false;
+      renameCancelBtn.disabled = false;
+      renameSaveBtn.textContent = "Save";
+    }
   });
 
   switchPlayerBtn.addEventListener("click", async () => {

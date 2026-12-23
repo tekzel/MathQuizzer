@@ -140,9 +140,31 @@
           </div>
         </div>
         <div class="player-bar-actions">
+          <button type="button" id="rename-player-btn" class="btn-link">Rename</button>
           <button type="button" id="switch-player-btn" class="btn-link">Sign Out</button>
         </div>
       </div>
+
+      <form id="rename-form" class="rename-panel" hidden novalidate>
+        <label for="rename-input" class="field-label">New Username</label>
+        <input
+          id="rename-input"
+          type="text"
+          maxlength="24"
+          autocomplete="username"
+          autocapitalize="none"
+          placeholder="Enter new username"
+          required
+        />
+        <p id="rename-helper" class="rename-helper">
+          Updates your login username, profile, and leaderboard name.
+        </p>
+        <p id="rename-error" class="form-error" role="alert" hidden></p>
+        <div class="rename-actions">
+          <button type="submit" id="rename-save-btn" class="btn btn-primary btn-sm">Save</button>
+          <button type="button" id="rename-cancel-btn" class="btn btn-outline btn-sm">Cancel</button>
+        </div>
+      </form>
 
       <div class="setup-top-actions">
         <button type="button" id="open-leaderboard-btn" class="btn btn-secondary btn-block btn-sm">
